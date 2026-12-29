@@ -705,6 +705,24 @@ export function buildConversationMessages(params: {
       );
     }
 
+    if (
+      behavior.richMediaEnabled &&
+      stickers.length > 0 &&
+      (lastNonSystem?.kind === 'sticker' || /\b(sticker|figurinha)\b/i.test(recentText))
+    ) {
+      hints.push(
+        `Reminder: Plain emojis are NOT stickers. To send an actual sticker image, you MUST append [[STICKER: exact_name]] at the end of your reply. Available stickers: ${macros.available_stickers}.`,
+      );
+    } else if (
+      behavior.richMediaEnabled &&
+      stickers.length > 0 &&
+      recent.length % 4 === 0
+    ) {
+      hints.push(
+        `Optional: You can send one of the available stickers (${macros.available_stickers}) by appending [[STICKER: exact_name]] at the end if it fits the vibe.`,
+      );
+    }
+
     if (hints.length > 0) {
       history.push({
         role: 'user',

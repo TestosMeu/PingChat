@@ -51,6 +51,12 @@ function mergeWithDefaults(parsed: Partial<AppState> | null | undefined): AppSta
           parsed.settings.prompts.aiCreateGroupInstruction.includes('SEND_GROUP')
             ? parsed.settings.prompts.aiCreateGroupInstruction
             : DEFAULT_PROMPTS.aiCreateGroupInstruction,
+        // Upgrade older saved aiRichActionsInstruction that predated [[STICKER]] / [[MOOD]] support
+        aiRichActionsInstruction:
+          parsed.settings?.prompts?.aiRichActionsInstruction &&
+          parsed.settings.prompts.aiRichActionsInstruction.includes('STICKER')
+            ? parsed.settings.prompts.aiRichActionsInstruction
+            : DEFAULT_PROMPTS.aiRichActionsInstruction,
       },
       behavior: {
         ...DEFAULT_BEHAVIOR,
