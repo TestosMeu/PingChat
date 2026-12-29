@@ -844,6 +844,33 @@ export function ChatWindow({
                               msg.content
                             )}
                           </div>
+
+                          <div
+                            className={`msg-hover-actions ${menuState?.msg.id === msg.id ? 'open' : ''}`}
+                          >
+                            <button
+                              type="button"
+                              className="msg-actions-trigger"
+                              title="Reply"
+                              onClick={() => {
+                                setReplyTo(msg);
+                                inputRef.current?.focus();
+                              }}
+                            >
+                              <CornerUpLeft size={14} />
+                            </button>
+                            <button
+                              type="button"
+                              className="msg-actions-trigger"
+                              title="More"
+                              onClick={(e) => {
+                                const rect = e.currentTarget.getBoundingClientRect();
+                                openMessageMenu(msg, rect.left, rect.bottom);
+                              }}
+                            >
+                              <MoreHorizontal size={14} />
+                            </button>
+                          </div>
                         </>
                       )}
                     </div>

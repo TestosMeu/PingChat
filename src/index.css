@@ -585,8 +585,20 @@ button {
   color: var(--text-muted);
 }
 
-.msg-actions-trigger {
+.msg-hover-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
   opacity: 0;
+  transition: opacity 0.12s;
+  flex-shrink: 0;
+}
+.msg-row:hover .msg-hover-actions,
+.msg-hover-actions.open {
+  opacity: 1;
+}
+
+.msg-actions-trigger {
   width: 26px;
   height: 26px;
   border-radius: 6px;
@@ -594,12 +606,8 @@ button {
   align-items: center;
   justify-content: center;
   color: var(--text-secondary);
-  transition: opacity 0.12s, background 0.12s;
+  transition: background 0.12s, color 0.12s;
   flex-shrink: 0;
-}
-.msg-row:hover .msg-actions-trigger,
-.msg-actions-trigger.open {
-  opacity: 1;
 }
 .msg-actions-trigger:hover {
   background: var(--bg-hover);
@@ -1348,8 +1356,8 @@ button {
     max-width: 82%;
   }
 
-  .msg-actions-trigger {
-    opacity: 0.65;
+  .msg-hover-actions {
+    display: none;
   }
 
   .grid-2 {
