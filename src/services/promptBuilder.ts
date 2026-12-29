@@ -723,6 +723,16 @@ export function buildConversationMessages(params: {
       );
     }
 
+    if (
+      isGroup &&
+      allMembers.length > 1 &&
+      !isDirectlyAddressed(recent[recent.length - 1], character)
+    ) {
+      hints.push(
+        `You were not directly addressed. Only reply if ${macros.char} would genuinely chime in on this topic; otherwise reply ONLY [[SKIP]] to stay quiet.`,
+      );
+    }
+
     if (hints.length > 0) {
       history.push({
         role: 'user',
@@ -734,9 +744,22 @@ export function buildConversationMessages(params: {
   return normalizeAlternatingMessages([{ role: 'system', content: systemContent }, ...history]);
 }
 
+function isDirectlyAddressed(msg: ChatMessage | undefined, char: CharacterCard): boolean {
+  if (!msg) return true;
+  const lower = msg.content.toLowerCase();
+  if (/(?:^|\s)@all\b/i.test(msg.content)) return true;
+  const nameLower = char.name.toLowerCase();
+  const aliasLower = (char.alias || '').toLowerCase();
+  return (
+    lower.includes(`@${nameLower}`) ||
+    (aliasLower.length > 0 && lower.includes(`@${aliasLower}`)) ||
+    new RegExp(`\\b${nameLower.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(msg.content)
+  );
+}
+
 /**
  * Picks which group members should respond in sequence for a live group burst.
- * Prioritizes @mentioned or quoted members, then picks natural participants up to maxTurns.
+ * Prioritizes @mentioned or quoted members, without forcing uninvolved members to speak.
  */
 export function pickGroupSpeakerQueue(params: {
   chat: ChatSession;
@@ -788,12 +811,19 @@ export function pickGroupSpeakerQueue(params: {
   const queue: CharacterCard[] = [...mentioned];
   const lastSenderId = lastMessage?.senderId;
 
-  // In lively mode (or when multiple members can go back-and-forth), allow natural ping-pong turns
-  const targetCount = lively
-    ? Math.min(limit, Math.max(3, limit - (Math.random() < 0.35 ? 1 : 0)))
-    : mentioned.length > 0
-      ? Math.min(limit, Math.max(mentioned.length, Math.min(members.length, 2)))
-      : Math.min(limit, Math.max(1, Math.min(members.length, Math.ceil(Math.random() * Math.min(limit, members.length)))));
+  // If specific member(s) were directly addressed, mostly let ONLY them reply
+  // (small organic chance of 1 bystander chiming in, higher in Lively Mode)
+  let targetCount: number;
+  if (mentioned.length > 0) {
+    const bystanderChance = lively ? 0.65 : 0.3;
+    const extra = Math.random() < bystanderChance ? 1 : 0;
+    targetCount = Math.min(limit, mentioned.length + extra);
+  } else if (lively) {
+    targetCount = Math.min(limit, Math.max(3, limit - (Math.random() < 0.35 ? 1 : 0)));
+  } else {
+    // Open message to group: organically 1 or 2 respondents (instead of forcing everyone)
+    targetCount = Math.min(limit, Math.min(members.length, Math.random() < 0.55 ? 1 : 2));
+  }
 
   // Fill remaining slots allowing back-and-forth ping-pong while never picking the same speaker twice in a row
   let safety = 0;

@@ -722,13 +722,16 @@ export default function App() {
         });
       }
 
-      // If in idle or living_world mode and the character decides staying silent makes more sense,
-      // stay completely quiet without showing typing indicators.
-      if (isSilentPreflight && isIdleSkipResponse(rawOutput)) {
+      // Respect voluntary silence ([[SKIP]]) in idle, living_world, OR group chats where a member chooses not to chime in
+      if (
+        (isSilentPreflight || (chat.type === 'group' && mode === 'normal')) &&
+        isIdleSkipResponse(rawOutput)
+      ) {
         if (mode === 'idle_reaction') {
           idleNudgeCountRef.current[chatId] = 99;
         }
         setTypingCharByChat((prev) => ({ ...prev, [chatId]: null }));
+        setStreamingByChat((prev) => ({ ...prev, [chatId]: null }));
         return null;
       }
 
