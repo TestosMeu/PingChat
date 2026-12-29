@@ -1111,9 +1111,12 @@ export default function App() {
               mode === 'idle_reaction' || mode === 'emoji_reaction'
                 ? 1
                 : mode === 'living_world'
-                  ? Math.min(cur.settings.livelyMode ? 4 : 2, members.length)
+                  ? cur.settings.livelyMode
+                    ? Math.min(4, maxTurns)
+                    : Math.min(2, members.length)
                   : maxTurns,
             lastMessage: lastMsg,
+            lively: Boolean(cur.settings.livelyMode),
           });
 
           const spokenIds = new Set<string>();
@@ -1297,7 +1300,7 @@ export default function App() {
 
       const activeId = activeChatIdRef.current;
       const now = Date.now();
-      const minQuietMs = force ? 0 : isLively ? 20_000 : 60_000;
+      const minQuietMs = force ? 0 : isLively ? 12_000 : 60_000;
 
       const eligible: ChatSession[] = cur.chats.filter((c) => {
         if (c.memberIds.length === 0 || c.muted) return false;
@@ -1318,10 +1321,16 @@ export default function App() {
         return;
       }
 
-      // Slightly prefer background chats so it feels alive while you're elsewhere
-      const bg = eligible.filter((c) => c.id !== activeId);
-      const pool = bg.length > 0 && Math.random() < 0.72 ? bg : eligible;
-      const chosen = pool[Math.floor(Math.random() * pool.length)];
+      // In Lively Mode, if the user is watching an open group chat, prioritize keeping THAT group alive (65%)!
+      const activeGroup = eligible.find((c) => c.id === activeId && c.type === 'group');
+      let chosen: ChatSession;
+      if (isLively && activeGroup && Math.random() < 0.65) {
+        chosen = activeGroup;
+      } else {
+        const bg = eligible.filter((c) => c.id !== activeId);
+        const pool = bg.length > 0 && Math.random() < 0.72 ? bg : eligible;
+        chosen = pool[Math.floor(Math.random() * pool.length)];
+      }
 
       triggerReply(chosen.id, 'living_world');
     },

@@ -680,8 +680,9 @@ export function pickGroupSpeakerQueue(params: {
   members: CharacterCard[];
   maxTurns: number;
   lastMessage?: ChatMessage;
+  lively?: boolean;
 }): CharacterCard[] {
-  const { chat, members, maxTurns, lastMessage } = params;
+  const { chat, members, maxTurns, lastMessage, lively } = params;
   if (members.length === 0) return [];
   const limit = Math.max(1, Math.min(maxTurns, 6));
 
@@ -724,22 +725,30 @@ export function pickGroupSpeakerQueue(params: {
   const queue: CharacterCard[] = [...mentioned];
   const lastSenderId = lastMessage?.senderId;
 
-  // Fill remaining turns with organic variety (1 to limit speakers)
-  const targetCount = mentioned.length > 0
-    ? Math.min(limit, Math.max(mentioned.length, Math.min(members.length, 2)))
-    : Math.min(limit, Math.max(1, Math.min(members.length, Math.ceil(Math.random() * Math.min(limit, members.length)))));
+  // In lively mode (or when multiple members can go back-and-forth), allow natural ping-pong turns
+  const targetCount = lively
+    ? Math.min(limit, Math.max(3, limit - (Math.random() < 0.35 ? 1 : 0)))
+    : mentioned.length > 0
+      ? Math.min(limit, Math.max(mentioned.length, Math.min(members.length, 2)))
+      : Math.min(limit, Math.max(1, Math.min(members.length, Math.ceil(Math.random() * Math.min(limit, members.length)))));
 
-  const pool = members.filter((m) => !queue.some((q) => q.id === m.id));
-  // Shuffle pool
-  for (let i = pool.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [pool[i], pool[j]] = [pool[j], pool[i]];
-  }
-
-  for (const candidate of pool) {
-    if (queue.length >= targetCount) break;
-    if (queue.length === 0 && candidate.id === lastSenderId && pool.length > 1) continue;
-    queue.push(candidate);
+  // Fill remaining slots allowing back-and-forth ping-pong while never picking the same speaker twice in a row
+  let safety = 0;
+  while (queue.length < targetCount && safety < 20) {
+    safety++;
+    const prevId = queue.length > 0 ? queue[queue.length - 1].id : lastSenderId;
+    const candidates = members.filter((m) => m.id !== prevId);
+    if (candidates.length === 0) {
+      if (queue.length === 0) queue.push(members[0]);
+      break;
+    }
+    // Prefer members who have spoken fewer times in this burst
+    const counts = new Map<string, number>();
+    for (const q of queue) counts.set(q.id, (counts.get(q.id) || 0) + 1);
+    const minCount = Math.min(...candidates.map((c) => counts.get(c.id) || 0));
+    const leastSpoken = candidates.filter((c) => (counts.get(c.id) || 0) === minCount);
+    const pick = leastSpoken[Math.floor(Math.random() * leastSpoken.length)];
+    queue.push(pick);
   }
 
   if (queue.length === 0) {
