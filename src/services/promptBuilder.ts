@@ -611,6 +611,20 @@ export function buildConversationMessages(params: {
       );
     }
 
+    if (
+      isGroup &&
+      allMembers.length > 1 &&
+      recent.length % 2 === 0
+    ) {
+      const mentionList = [
+        ...allMembers.filter((m) => m.id !== character.id).map((m) => `@${m.name}`),
+        `@${macros.user}`,
+      ].join(', ');
+      hints.push(
+        `In this group chat, when directly addressing someone (${mentionList}), tag them naturally with @ (e.g. "@Name wait what??").`,
+      );
+    }
+
     if (hints.length > 0) {
       history.push({
         role: 'user',

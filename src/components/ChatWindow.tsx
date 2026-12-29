@@ -34,6 +34,19 @@ import { Avatar, GroupAvatar } from './Avatar';
 
 const QUICK_EMOJIS = ['😂', '❤️', '👍', '😮', '😢', '🔥'];
 
+function renderTextWithMentions(text: string) {
+  const parts = text.split(/(@[\w\u00C0-\u024F]+)/g);
+  return parts.map((part, idx) =>
+    part.startsWith('@') && part.length > 1 ? (
+      <span key={idx} style={{ fontWeight: 600, opacity: 0.95, textDecoration: 'underline', textUnderlineOffset: 2 }}>
+        {part}
+      </span>
+    ) : (
+      part
+    ),
+  );
+}
+
 export const WALLPAPER_PRESETS: { id: string; label: string; value: string }[] = [
   { id: 'none', label: 'Default', value: '' },
   {
@@ -856,7 +869,7 @@ export function ChatWindow({
                                 onClick={() => setLightboxUrl(msg.photoDataUrl || null)}
                               />
                             ) : (
-                              msg.content
+                              renderTextWithMentions(msg.content)
                             )}
                           </div>
 
