@@ -35,16 +35,28 @@ import { Avatar, GroupAvatar } from './Avatar';
 const QUICK_EMOJIS = ['😂', '❤️', '👍', '😮', '😢', '🔥'];
 
 function renderTextWithMentions(text: string) {
-  const parts = text.split(/(@[\w\u00C0-\u024F]+)/g);
-  return parts.map((part, idx) =>
-    part.startsWith('@') && part.length > 1 ? (
-      <span key={idx} style={{ fontWeight: 600, opacity: 0.95, textDecoration: 'underline', textUnderlineOffset: 2 }}>
-        {part}
-      </span>
-    ) : (
-      part
-    ),
-  );
+  // Parse **bold**, *bold* (WhatsApp style), and @mentions cleanly
+  const tokenRegex = /(\*\*[^*]+\*\*|\*[^*\n]+\*|@[\w\u00C0-\u024F]+)/g;
+  const parts = text.split(tokenRegex);
+  return parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return <strong key={idx}>{part.slice(2, -2)}</strong>;
+    }
+    if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
+      return <strong key={idx}>{part.slice(1, -1)}</strong>;
+    }
+    if (part.startsWith('@') && part.length > 1) {
+      return (
+        <span
+          key={idx}
+          style={{ fontWeight: 600, opacity: 0.95, textDecoration: 'underline', textUnderlineOffset: 2 }}
+        >
+          {part}
+        </span>
+      );
+    }
+    return part;
+  });
 }
 
 export const WALLPAPER_PRESETS: { id: string; label: string; value: string }[] = [

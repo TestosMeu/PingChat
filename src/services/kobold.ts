@@ -473,10 +473,12 @@ export function cleanAndSplitBubbles(
   // Strip reasoning blocks if a model emits <think>...</think>
   text = text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
 
-  // Split by configured delimiter first; if not present, split by double newline when short multi-line texts exist
+  // Split by configured delimiter first (when default '|||' is used, also accept '||' slips from quantized models)
   const escDelim = delimiter.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   let parts: string[];
-  if (delimiter && new RegExp(escDelim).test(text)) {
+  if (delimiter === '|||' && /\|{2,}/.test(text)) {
+    parts = text.split(/\s*\|{2,}\s*/);
+  } else if (delimiter && new RegExp(escDelim).test(text)) {
     parts = text.split(delimiter);
   } else {
     parts = text.split(/\n{2,}/);
