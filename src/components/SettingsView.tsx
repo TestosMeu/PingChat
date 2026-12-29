@@ -1220,17 +1220,17 @@ export function SettingsView({
                 />
               </div>
               <div className="field">
-                <label>Max Idle / Sleep Messages (cap: 2)</label>
+                <label>Max Autonomous Messages per Window</label>
                 <input
                   type="number"
                   min="1"
-                  max="2"
-                  value={Math.min(2, settings.behavior.idleMaxNudges)}
+                  max="10"
+                  value={settings.behavior.idleMaxNudges}
                   onChange={(e) =>
                     onUpdateSettings({
                       behavior: {
                         ...settings.behavior,
-                        idleMaxNudges: Math.min(2, Math.max(1, parseInt(e.target.value, 10) || 2)),
+                        idleMaxNudges: Math.min(10, Math.max(1, parseInt(e.target.value, 10) || 2)),
                       },
                     })
                   }

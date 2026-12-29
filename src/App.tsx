@@ -738,14 +738,14 @@ export default function App() {
         cur.settings.prompts.stripRoleplayAsterisks,
       );
 
-      // Strictly cap idle / sleep mode to at most 2 messages per autonomous window
+      // Cap idle / sleep mode to configured max messages per autonomous window
       if (mode === 'idle_reaction') {
         const latestChat = stateRef.current.chats.find((c) => c.id === chatId);
         const winHrs = cur.settings.behavior.autonomousWindowHours ?? 2;
         const alreadySentIdle = latestChat
           ? countTrailingIdleMessages(latestChat.messages, winHrs)
           : 0;
-        const cap = Math.min(2, Math.max(1, cur.settings.behavior.idleMaxNudges));
+        const cap = Math.max(1, cur.settings.behavior.idleMaxNudges || 2);
         const remaining = Math.max(0, cap - alreadySentIdle);
         bubbles = bubbles.slice(0, remaining);
       } else if (mode === 'living_world') {
@@ -1193,7 +1193,7 @@ export default function App() {
         if (lastMsg.senderId === 'user') continue;
         if (idleCheckedMsgIdRef.current[chat.id] === lastMsg.id) continue;
 
-        const maxIdleCap = Math.min(2, Math.max(1, behavior.idleMaxNudges));
+        const maxIdleCap = Math.max(1, behavior.idleMaxNudges || 2);
         const winHrs = behavior.autonomousWindowHours ?? 2;
         const trailingIdleCount = countTrailingIdleMessages(chat.messages, winHrs);
         if (trailingIdleCount >= maxIdleCap || idleNudgeCountRef.current[chat.id] === 99) continue;
@@ -1252,9 +1252,10 @@ export default function App() {
         if (c.type === 'dm' && !behavior.livingWorldAllowSpontaneousDm) return false;
         if (c.id === activeId && userTypingChatIdRef.current === c.id) return false;
         if (now - c.lastActivityAt < minQuietMs) return false;
-        // Allow at most 2 autonomous messages per configured window (e.g. 2 per 2 hours)
+        // Allow at most idleMaxNudges autonomous messages per configured window
         const winHrs = behavior.autonomousWindowHours ?? 2;
-        if (!force && countTrailingIdleMessages(c.messages, winHrs) >= 2) return false;
+        const cap = Math.max(1, behavior.idleMaxNudges || 2);
+        if (!force && countTrailingIdleMessages(c.messages, winHrs) >= cap) return false;
         return true;
       });
 
