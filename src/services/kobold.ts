@@ -339,11 +339,14 @@ export function extractAiActions(rawText: string): {
     return '';
   });
 
-  // Match [[REACT: 😂]] or [REACTION: ❤️]
-  const reactRegex = /\[{1,2}\s*REACT(?:ION)?\s*:\s*([\s\S]*?)(?:\]{1,2}|$)/gi;
+  // Match [[REACT: 😂]], [REACTION: ❤️], [Reacting to: "..." ✅], [Reacted with 🔥]
+  const reactRegex =
+    /\[{1,2}\s*(?:REACT(?:ION|ED(?:\s+WITH)?|ING(?:\s+TO)?)?)\s*[:\-]?\s*([\s\S]*?)(?:\]{1,2}|$)/gi;
   cleaned = cleaned.replace(reactRegex, (_match, inner: string) => {
-    const emoji = inner.replace(/\]+$/, '').trim().split(/\s+/)[0];
-    if (emoji) {
+    const cleanInner = inner.replace(/\]+$/, '').trim();
+    const emojiMatch = cleanInner.match(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{2700}-\u{27BF}]/u);
+    const emoji = emojiMatch ? emojiMatch[0] : cleanInner.split(/\s+/)[0];
+    if (emoji && emoji.length <= 6) {
       actions.push({ type: 'react', emoji });
     }
     return '';
