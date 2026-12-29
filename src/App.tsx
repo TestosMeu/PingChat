@@ -740,18 +740,19 @@ export default function App() {
         cur.settings.prompts.stripRoleplayAsterisks,
       );
 
-      // Cap idle / sleep mode to configured max messages per autonomous window
+      // Cap idle / sleep mode to configured max messages per autonomous window (boosted in Lively Mode)
       if (mode === 'idle_reaction') {
         const latestChat = stateRef.current.chats.find((c) => c.id === chatId);
         const winHrs = cur.settings.behavior.autonomousWindowHours ?? 2;
         const alreadySentIdle = latestChat
           ? countTrailingIdleMessages(latestChat.messages, winHrs)
           : 0;
-        const cap = Math.max(1, cur.settings.behavior.idleMaxNudges || 2);
+        const baseCap = Math.max(1, cur.settings.behavior.idleMaxNudges || 2);
+        const cap = cur.settings.livelyMode ? Math.max(5, baseCap * 2) : baseCap;
         const remaining = Math.max(0, cap - alreadySentIdle);
         bubbles = bubbles.slice(0, remaining);
       } else if (mode === 'living_world') {
-        bubbles = bubbles.slice(0, 2);
+        bubbles = bubbles.slice(0, cur.settings.livelyMode ? 3 : 2);
       }
 
       if (bubbles.length === 0) {
@@ -1097,8 +1098,9 @@ export default function App() {
             signal: ctrl.signal,
           });
         } else {
-          // Live group burst
-          const maxTurns = chat.groupMaxTurns ?? cur.settings.behavior.defaultGroupMaxTurns;
+          // Live group burst (boosted turns when Lively Mode is active)
+          const baseTurns = chat.groupMaxTurns ?? cur.settings.behavior.defaultGroupMaxTurns;
+          const maxTurns = cur.settings.livelyMode ? Math.min(6, baseTurns + 2) : baseTurns;
           const lastMsg =
             options?.unseenUserMessages?.[options.unseenUserMessages.length - 1] ||
             chat.messages[chat.messages.length - 1];
@@ -1109,7 +1111,7 @@ export default function App() {
               mode === 'idle_reaction' || mode === 'emoji_reaction'
                 ? 1
                 : mode === 'living_world'
-                  ? Math.min(2, members.length)
+                  ? Math.min(cur.settings.livelyMode ? 4 : 2, members.length)
                   : maxTurns,
             lastMessage: lastMsg,
           });
@@ -1237,21 +1239,25 @@ export default function App() {
         if (lastMsg.senderId === 'user') continue;
         if (idleCheckedMsgIdRef.current[chat.id] === lastMsg.id) continue;
 
-        const maxIdleCap = Math.max(1, behavior.idleMaxNudges || 2);
+        const baseCap = Math.max(1, behavior.idleMaxNudges || 2);
+        const maxIdleCap = cur.settings.livelyMode ? Math.max(5, baseCap * 2) : baseCap;
         const winHrs = behavior.autonomousWindowHours ?? 2;
         const trailingIdleCount = countTrailingIdleMessages(chat.messages, winHrs);
         if (trailingIdleCount >= maxIdleCap || idleNudgeCountRef.current[chat.id] === 99) continue;
 
         const elapsedSec = (now - lastMsg.timestamp) / 1000;
+        const baseWait = cur.settings.livelyMode
+          ? Math.max(15, Math.round(behavior.idleReactionSeconds * 0.6))
+          : behavior.idleReactionSeconds;
         const effectiveThresholdSec = computeEffectiveIdleSeconds(
           chat.messages,
-          behavior.idleReactionSeconds,
+          baseWait,
           trailingIdleCount,
         );
         if (elapsedSec >= effectiveThresholdSec && elapsedSec <= maxRecentAgeSec) {
           // Mark this last message as evaluated so we don't re-roll every 1.5s
           idleCheckedMsgIdRef.current[chat.id] = lastMsg.id;
-          if (!shouldConsiderIdleForMessage(lastMsg)) continue;
+          if (!cur.settings.livelyMode && !shouldConsiderIdleForMessage(lastMsg)) continue;
           candidates.push({ chat, elapsedSec });
         }
       }
@@ -1283,22 +1289,26 @@ export default function App() {
     (force = false) => {
       const cur = stateRef.current;
       const behavior = cur.settings.behavior;
-      if (!force && (!behavior.livingWorldEnabled || cur.settings.doNotDisturb)) return;
+      const isLively = Boolean(cur.settings.livelyMode);
+      if (!force && ((!behavior.livingWorldEnabled && !isLively) || cur.settings.doNotDisturb)) {
+        return;
+      }
       if (Object.keys(abortControllersRef.current).length > 0) return;
 
       const activeId = activeChatIdRef.current;
       const now = Date.now();
-      const minQuietMs = force ? 0 : 60_000;
+      const minQuietMs = force ? 0 : isLively ? 20_000 : 60_000;
 
       const eligible: ChatSession[] = cur.chats.filter((c) => {
         if (c.memberIds.length === 0 || c.muted) return false;
-        if (c.type === 'group' && !behavior.livingWorldAllowGroupChatter) return false;
-        if (c.type === 'dm' && !behavior.livingWorldAllowSpontaneousDm) return false;
+        if (c.type === 'group' && !behavior.livingWorldAllowGroupChatter && !isLively) return false;
+        if (c.type === 'dm' && !behavior.livingWorldAllowSpontaneousDm && !isLively) return false;
         if (c.id === activeId && userTypingChatIdRef.current === c.id) return false;
         if (now - c.lastActivityAt < minQuietMs) return false;
-        // Allow at most idleMaxNudges autonomous messages per configured window
+        // Allow at most idleMaxNudges autonomous messages per configured window (boosted in Lively Mode)
         const winHrs = behavior.autonomousWindowHours ?? 2;
-        const cap = Math.max(1, behavior.idleMaxNudges || 2);
+        const baseCap = Math.max(1, behavior.idleMaxNudges || 2);
+        const cap = isLively ? Math.max(6, baseCap * 2) : baseCap;
         if (!force && countTrailingIdleMessages(c.messages, winHrs) >= cap) return false;
         return true;
       });
@@ -1318,17 +1328,20 @@ export default function App() {
     [showToast, triggerReply],
   );
 
-  // Autonomous Living World heartbeat scheduler
+  // Autonomous Living World heartbeat scheduler (runs faster when Lively Mode is ON)
   useEffect(() => {
-    if (!hydrated || !state.settings.behavior.livingWorldEnabled) return;
+    if (!hydrated || (!state.settings.behavior.livingWorldEnabled && !state.settings.livelyMode)) {
+      return;
+    }
 
     let timerId: number | null = null;
     let cancelled = false;
 
     const scheduleNext = () => {
       if (cancelled) return;
+      const isLively = Boolean(stateRef.current.settings.livelyMode);
       const mins = Math.max(1, stateRef.current.settings.behavior.livingWorldIntervalMinutes || 4);
-      const baseMs = mins * 60_000;
+      const baseMs = isLively ? Math.max(35_000, Math.round((mins * 60_000) / 3)) : mins * 60_000;
       // Organic random jitter between 75% and 125% of configured interval
       const delayMs = Math.round(baseMs * (0.75 + Math.random() * 0.5));
       timerId = window.setTimeout(() => {
@@ -1348,6 +1361,7 @@ export default function App() {
     hydrated,
     state.settings.behavior.livingWorldEnabled,
     state.settings.behavior.livingWorldIntervalMinutes,
+    state.settings.livelyMode,
     triggerLivingWorldEvent,
   ]);
 
@@ -1601,13 +1615,30 @@ export default function App() {
               typingByChat={typingNamesByChat}
               koboldOnline={koboldStatus.online}
               doNotDisturb={Boolean(state.settings.doNotDisturb)}
+              livelyMode={Boolean(state.settings.livelyMode)}
               onToggleDnd={() => {
                 const next = !state.settings.doNotDisturb;
                 updateState((prev) => ({
                   ...prev,
-                  settings: { ...prev.settings, doNotDisturb: next },
+                  settings: {
+                    ...prev.settings,
+                    doNotDisturb: next,
+                    ...(next ? { livelyMode: false } : {}),
+                  },
                 }));
                 showToast(next ? 'Do Not Disturb ON' : 'Do Not Disturb OFF');
+              }}
+              onToggleLively={() => {
+                const next = !state.settings.livelyMode;
+                updateState((prev) => ({
+                  ...prev,
+                  settings: {
+                    ...prev.settings,
+                    livelyMode: next,
+                    ...(next ? { doNotDisturb: false } : {}),
+                  },
+                }));
+                showToast(next ? 'Lively Mode ON ⚡' : 'Lively Mode OFF');
               }}
               onSelectChat={(id) => {
                 setActiveChatId(id);

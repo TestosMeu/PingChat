@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Bell, BellOff, Pin, Plus, Search, Upload, UserPlus, Users } from 'lucide-react';
+import { Bell, BellOff, Pin, Plus, Search, Upload, UserPlus, Users, Zap } from 'lucide-react';
 import type { CharacterCard, ChatSession } from '../types';
 import { computeCharacterPresence, formatChatListTime, getMoodMeta } from '../utils/id';
 import { Avatar, GroupAvatar } from './Avatar';
@@ -12,7 +12,9 @@ interface ChatListProps {
   typingByChat: Record<string, string | null>;
   koboldOnline: boolean;
   doNotDisturb: boolean;
+  livelyMode: boolean;
   onToggleDnd: () => void;
+  onToggleLively: () => void;
   onSelectChat: (chatId: string) => void;
   onOpenCreateGroup: () => void;
   onImportCards: (files: FileList) => void;
@@ -26,7 +28,9 @@ export function ChatList({
   activeUserName,
   typingByChat,
   doNotDisturb,
+  livelyMode,
   onToggleDnd,
+  onToggleLively,
   onSelectChat,
   onOpenCreateGroup,
   onImportCards,
@@ -68,6 +72,22 @@ export function ChatList({
           <span className="panel-title">Chats</span>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 4, position: 'relative' }}>
+          <button
+            className="icon-btn"
+            title={
+              livelyMode
+                ? 'Lively Mode is ON — chats are extra active (click to return to normal)'
+                : 'Lively Mode (temporarily boost autonomous activity & group banter)'
+            }
+            onClick={onToggleLively}
+          >
+            <Zap
+              size={16}
+              color={livelyMode ? 'var(--wechat-green)' : undefined}
+              fill={livelyMode ? 'var(--wechat-green)' : 'none'}
+              style={{ opacity: livelyMode ? 1 : 0.6 }}
+            />
+          </button>
           <button
             className="icon-btn"
             title={doNotDisturb ? 'Do Not Disturb is ON (click to resume)' : 'Do Not Disturb'}

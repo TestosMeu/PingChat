@@ -229,6 +229,8 @@ export interface AppSettings {
   wallpaper?: string;
   /** Global Do Not Disturb mode (pauses Living World, background idle & notification chimes) */
   doNotDisturb?: boolean;
+  /** Temporary Lively Mode boost: more active group exchanges & faster autonomous chatter */
+  livelyMode?: boolean;
   /** Base URL for KoboldCpp or any OpenAI-compatible API (default '/kobold' via Vite proxy) */
   koboldUrl: string;
   /** Optional Bearer API key (leave blank for local KoboldCpp / Ollama / LM Studio) */
