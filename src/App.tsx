@@ -1789,6 +1789,44 @@ export default function App() {
               }));
               setActiveChatId(null);
             }}
+            onToggleGroupMember={(characterId, add) => {
+              const targetChar = stateRef.current.characters.find((c) => c.id === characterId);
+              if (!targetChar) return;
+              const actorName = activePersona?.name || 'You';
+              const displayName = targetChar.alias || targetChar.name;
+              const now = Date.now();
+              const eventMsg: ChatMessage = {
+                id: createId('sys'),
+                senderId: 'system',
+                senderName: 'System',
+                content: add
+                  ? `${actorName} added ${displayName} to the group`
+                  : `${actorName} removed ${displayName} from the group`,
+                timestamp: now,
+              };
+
+              updateChatById(activeChat.id, (c) => {
+                const nextIds = add
+                  ? c.memberIds.includes(characterId)
+                    ? c.memberIds
+                    : [...c.memberIds, characterId]
+                  : c.memberIds.filter((id) => id !== characterId);
+                return {
+                  ...c,
+                  memberIds: nextIds,
+                  messages: [...c.messages, eventMsg],
+                  lastActivityAt: now,
+                };
+              });
+
+              // Let the group (including the newly added member!) react naturally
+              if (stateRef.current.settings.behavior.autoReplyEnabled) {
+                const cid = activeChat.id;
+                window.setTimeout(() => {
+                  triggerReply(cid, 'normal');
+                }, 800);
+              }
+            }}
             onOpenCharacterEditor={(char) => setEditingCharacter(char)}
             onStartDm={handleStartDm}
           />

@@ -440,15 +440,20 @@ export function buildConversationMessages(params: {
     ];
   }
 
-  const recent = chat.messages
-    .filter((m) => m.senderId !== 'system')
-    .slice(-Math.max(4, contextMessages));
+  const recent = chat.messages.slice(-Math.max(4, contextMessages));
 
   const history: OpenAIMessage[] = [];
   const visionCutoffIdx = Math.max(0, recent.length - 6);
 
   for (let i = 0; i < recent.length; i++) {
     const m = recent[i];
+    if (m.senderId === 'system') {
+      history.push({
+        role: 'user',
+        content: `[Group Event: ${m.content}]`,
+      });
+      continue;
+    }
     const formatted = formatMessageWithQuote(m, chat.messages, isGroup && m.senderId !== character.id, macros.user);
 
     if (m.senderId === character.id) {

@@ -140,6 +140,7 @@ interface ChatWindowProps {
   onUpdateChat: (patch: Partial<ChatSession>) => void;
   onClearChat: () => void;
   onDeleteChat: () => void;
+  onToggleGroupMember: (characterId: string, add: boolean) => void;
   onOpenCharacterEditor: (char: CharacterCard) => void;
   onStartDm: (characterId: string) => void;
 }
@@ -173,6 +174,7 @@ export function ChatWindow({
   onUpdateChat,
   onClearChat,
   onDeleteChat,
+  onToggleGroupMember,
   onOpenCharacterEditor,
   onStartDm,
 }: ChatWindowProps) {
@@ -695,6 +697,20 @@ export function ChatWindow({
                   <div className="time-divider">{formatDividerTime(msg.timestamp)}</div>
                 )}
 
+                {msg.senderId === 'system' ? (
+                  <div
+                    className="time-divider"
+                    style={{
+                      margin: '4px 0',
+                      color: 'var(--text-secondary)',
+                      fontSize: 11.5,
+                      maxWidth: '85%',
+                      textAlign: 'center',
+                    }}
+                  >
+                    {msg.content}
+                  </div>
+                ) : (
                 <div className={`msg-row ${isUser ? 'user' : 'peer'}`}>
                   <div
                     style={{ cursor: senderChar ? 'pointer' : 'default' }}
@@ -1019,6 +1035,7 @@ export function ChatWindow({
                     </div>
                   </div>
                 </div>
+                )}
               </div>
             );
           })
@@ -1527,10 +1544,7 @@ export function ChatWindow({
                             className={`btn btn-sm ${inGroup ? 'btn-primary' : 'btn-secondary'}`}
                             onClick={() => {
                               if (inGroup && chat.memberIds.length <= 1) return;
-                              const nextIds = inGroup
-                                ? chat.memberIds.filter((id) => id !== c.id)
-                                : [...chat.memberIds, c.id];
-                              onUpdateChat({ memberIds: nextIds });
+                              onToggleGroupMember(c.id, !inGroup);
                             }}
                           >
                             {inGroup ? <Check size={12} /> : <UserPlus size={12} />}
