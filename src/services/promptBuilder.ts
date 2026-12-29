@@ -899,6 +899,50 @@ export function buildMemorySummaryMessages(params: {
   ];
 }
 
+/**
+ * Detects whether the latest message in a group chat leaves the topic actively open
+ * (e.g. a direct question, @mention, argument, or suspense) vs. naturally wrapped up.
+ */
+export function isGroupTopicHot(
+  lastMsg: ChatMessage,
+  members: CharacterCard[],
+): { hot: boolean; targetMember?: CharacterCard } {
+  const text = lastMsg.content.trim();
+  if (!text) return { hot: false };
+
+  // Clear natural closings -> let the topic rest
+  if (
+    /^(ok|okay|k|fine|alright|whatever|fair enough|true|lol|lmao|haha+|sigh|deal|bet|goodnight|bye|see ya)[\s.!~]*$/i.test(
+      text,
+    )
+  ) {
+    return { hot: false };
+  }
+
+  const others = members.filter((m) => m.id !== lastMsg.senderId);
+  const lower = text.toLowerCase();
+
+  // Direct @mention or addressing another member by name -> very hot!
+  const addressed = others.find(
+    (m) =>
+      lower.includes(`@${m.name.toLowerCase()}`) ||
+      new RegExp(`\\b${m.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(text),
+  );
+  if (addressed) {
+    return { hot: true, targetMember: addressed };
+  }
+
+  // Open question or excited/argumentative hook
+  if (
+    text.includes('?') ||
+    /!{2,}|—$|wait\b|hold on\b|no way\b|explain\b|seriously\b|what do you mean/i.test(text)
+  ) {
+    return { hot: true };
+  }
+
+  return { hot: false };
+}
+
 export function computeBubbleTypingDelay(
   text: string,
   minMs: number,

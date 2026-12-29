@@ -24,6 +24,7 @@ import {
   buildMoodStatusMessages,
   computeBubbleTypingDelay,
   detectCrossChatIntent,
+  isGroupTopicHot,
   pickGroupSpeakerQueue,
 } from './services/promptBuilder';
 import {
@@ -1120,6 +1121,10 @@ export default function App() {
           });
 
           const spokenIds = new Set<string>();
+          const hardExtensionCap = cur.settings.livelyMode
+            ? Math.min(8, maxTurns + 3)
+            : Math.min(6, maxTurns + 2);
+
           for (let i = 0; i < speakerQueue.length; i++) {
             const speaker = speakerQueue[i];
             if (i > 0) {
@@ -1137,8 +1142,10 @@ export default function App() {
             });
             spokenIds.add(speaker.id);
 
+            if (!delivered) continue;
+
             // If this speaker @mentioned another member who hasn't spoken yet, let them jump in next
-            if (delivered && i + 1 < maxTurns) {
+            if (i + 1 < speakerQueue.length) {
               const mentionedNext = members.find(
                 (m) =>
                   m.id !== speaker.id &&
@@ -1147,6 +1154,25 @@ export default function App() {
               );
               if (mentionedNext && !speakerQueue.slice(i + 1).some((s) => s.id === mentionedNext.id)) {
                 speakerQueue.splice(i + 1, 0, mentionedNext);
+              }
+            } else if (
+              mode !== 'idle_reaction' &&
+              mode !== 'emoji_reaction' &&
+              members.length > 1 &&
+              speakerQueue.length < hardExtensionCap
+            ) {
+              // At the end of the planned queue: if the topic is still actively hot
+              // (open question, direct @mention/name, or heated exchange), extend organically
+              // until the topic naturally winds down (up to hardExtensionCap)!
+              const { hot, targetMember } = isGroupTopicHot(delivered, members);
+              const extendChance = cur.settings.livelyMode ? 0.85 : 0.65;
+              if (hot && Math.random() < extendChance) {
+                const others = members.filter((m) => m.id !== speaker.id);
+                const nextSpeaker =
+                  targetMember || others[Math.floor(Math.random() * others.length)];
+                if (nextSpeaker) {
+                  speakerQueue.push(nextSpeaker);
+                }
               }
             }
           }
