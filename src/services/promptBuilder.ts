@@ -183,6 +183,24 @@ function buildMacros(params: {
     ? Math.max(1, (Date.now() - lastMsg.timestamp) / 1000)
     : 0;
 
+  // Shuffle stickers and move recently-used ones to the end to prevent first-item / copycat bias
+  const recentStickerNames = new Set(
+    chat.messages
+      .slice(-8)
+      .filter((m) => m.kind === 'sticker')
+      .map((m) => m.content.trim().toLowerCase()),
+  );
+  const shuffledStickers = [...stickers].sort(() => Math.random() - 0.5);
+  const freshStickers = shuffledStickers.filter(
+    (s) => !recentStickerNames.has(s.name.trim().toLowerCase()),
+  );
+  const repeatedStickers = shuffledStickers.filter((s) =>
+    recentStickerNames.has(s.name.trim().toLowerCase()),
+  );
+  const orderedStickerNames = [...freshStickers, ...repeatedStickers]
+    .map((s) => s.name)
+    .slice(0, 24);
+
   return {
     char: charName,
     user: userName,
@@ -207,7 +225,7 @@ function buildMacros(params: {
     cross_chat_context: crossChatContext,
     available_contacts: availableContacts || '(No other contacts)',
     available_stickers:
-      stickers.length > 0 ? stickers.map((s) => s.name).slice(0, 24).join(', ') : '(None)',
+      orderedStickerNames.length > 0 ? orderedStickerNames.join(', ') : '(None)',
     existing_groups: existingGroups || '(None yet)',
     first_mes: character.first_mes ? basePass(character.first_mes) : '',
     chat_title: chat.title || charName,
@@ -286,7 +304,18 @@ function formatMessageWithQuote(
   } else if (msg.kind === 'photo') {
     mediaPrefix = `[Photo sent]: `;
   } else if (msg.kind === 'sticker') {
-    mediaPrefix = `[Sticker sent]: `;
+    const stickerBody = `(sent sticker "${msg.content}")`;
+    let stickerSuffix = '';
+    if (msg.reactions && msg.reactions.length > 0) {
+      const summary = msg.reactions
+        .map((r) => `${r.byId === 'user' ? userName : r.byId} reacted ${r.emoji}`)
+        .join(', ');
+      stickerSuffix = ` [${summary}]`;
+    }
+    if (includeSenderPrefix) {
+      return `[${msg.senderName}]: ${prefix}${stickerBody}${stickerSuffix}`;
+    }
+    return `${prefix}${stickerBody}${stickerSuffix}`;
   }
 
   let suffix = '';
@@ -711,7 +740,7 @@ export function buildConversationMessages(params: {
       (lastNonSystem?.kind === 'sticker' || /\b(sticker|figurinha)\b/i.test(recentText))
     ) {
       hints.push(
-        `Reminder: Plain emojis are NOT stickers. To send an actual sticker image, you MUST append [[STICKER: exact_name]] at the end of your reply. Available stickers: ${macros.available_stickers}.`,
+        `Reminder: Plain emojis and "[Sticker sent]" text are NOT stickers. To actually send a sticker image, append [[STICKER: exact_name]] at the end of your reply. Pick the one that best fits YOUR own mood and personality — do NOT just copy the exact same sticker someone else just sent. Available stickers: ${macros.available_stickers}.`,
       );
     } else if (
       behavior.richMediaEnabled &&
@@ -719,7 +748,7 @@ export function buildConversationMessages(params: {
       recent.length % 4 === 0
     ) {
       hints.push(
-        `Optional: You can send one of the available stickers (${macros.available_stickers}) by appending [[STICKER: exact_name]] at the end if it fits the vibe.`,
+        `Optional: You can send a sticker matching your current reaction by appending [[STICKER: exact_name]] at the end (avoid repeating a sticker someone already just used). Available: ${macros.available_stickers}.`,
       );
     }
 

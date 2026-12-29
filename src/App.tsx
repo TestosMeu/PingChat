@@ -368,12 +368,27 @@ export default function App() {
             ),
           }));
         } else if (action.type === 'sticker' && cur.settings.behavior.richMediaEnabled) {
-          const q = action.name.trim().toLowerCase();
+          const norm = (s: string) => s.trim().toLowerCase().replace(/[\s_-]+/g, '');
+          const tokens = (s: string) =>
+            s
+              .trim()
+              .toLowerCase()
+              .split(/[\s_-]+/)
+              .filter((t) => t.length >= 2);
+          const qRaw = action.name.trim().toLowerCase();
+          const qNorm = norm(qRaw);
+          const qTokens = tokens(qRaw);
+
           const match =
-            cur.stickers.find((s) => s.name.toLowerCase() === q) ||
+            cur.stickers.find((s) => s.name.trim().toLowerCase() === qRaw) ||
+            cur.stickers.find((s) => norm(s.name) === qNorm) ||
             cur.stickers.find(
-              (s) => s.name.toLowerCase().includes(q) || q.includes(s.name.toLowerCase()),
-            );
+              (s) => norm(s.name).includes(qNorm) || qNorm.includes(norm(s.name)),
+            ) ||
+            cur.stickers.find((s) => {
+              const sTokens = tokens(s.name);
+              return qTokens.some((qt) => sTokens.includes(qt));
+            });
           if (match) {
             const now = Date.now();
             const msg: ChatMessage = {
