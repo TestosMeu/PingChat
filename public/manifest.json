@@ -1,0 +1,18 @@
+{
+  "name": "PingChat",
+  "short_name": "PingChat",
+  "description": "Standalone mobile-first RP messenger for local LLMs",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#111111",
+  "theme_color": "#111111",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

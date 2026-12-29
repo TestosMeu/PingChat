@@ -1,0 +1,1847 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { MessageCircle, Settings, Users } from 'lucide-react';
+import { Avatar } from './components/Avatar';
+import { ChatList } from './components/ChatList';
+import { ChatWindow } from './components/ChatWindow';
+import { ContactsView } from './components/ContactsView';
+import { CharacterEditorModal, CreateGroupModal, ForwardModal } from './components/Modals';
+import { SettingsView } from './components/SettingsView';
+import { createDefaultState } from './defaults';
+import {
+  checkKoboldModel,
+  cleanAndSplitBubbles,
+  extractAiActions,
+  generateChatCompletion,
+  generateChatCompletionStream,
+  isIdleSkipResponse,
+  parseNaturalMediaBubble,
+  type AiParsedAction,
+} from './services/kobold';
+import {
+  buildConversationMessages,
+  buildCrossChatActionMessages,
+  buildMemorySummaryMessages,
+  computeBubbleTypingDelay,
+  detectCrossChatIntent,
+  pickGroupSpeakerQueue,
+} from './services/promptBuilder';
+import {
+  exportStateAsJsonFile,
+  importStateFromJsonFile,
+  loadAppState,
+  saveAppState,
+} from './services/storage';
+import type {
+  AppSettings,
+  AppState,
+  CharacterCard,
+  ChatMessage,
+  ChatSession,
+  LoreEntry,
+  MainTab,
+  StickerItem,
+  UserPersona,
+} from './types';
+import { parseCharacterCardFile } from './utils/cardParser';
+import { createId } from './utils/id';
+import {
+  playNotificationChime,
+  playTypingTick,
+  sendBrowserNotification,
+  unlockAudio,
+} from './utils/sound';
+
+function countTrailingIdleMessages(messages: ChatMessage[]): number {
+  let count = 0;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].isIdleNudge) {
+      count++;
+    } else {
+      break;
+    }
+  }
+  return count;
+}
+
+/**
+ * Computes an adaptive idle threshold based on how much text the character(s)
+ * just sent since the user's last reply (~18 chars/sec reading speed, capped at +90s),
+ * plus a natural breathing margin if this is the 2nd consecutive idle follow-up.
+ */
+function computeEffectiveIdleSeconds(
+  messages: ChatMessage[],
+  baseSeconds: number,
+  trailingIdleCount: number,
+): number {
+  let unreadCharCount = 0;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].senderId === 'user') break;
+    unreadCharCount += messages[i].content.length;
+  }
+
+  // ~18 chars/sec (~215 WPM comfortable phone reading speed), capped at +90s
+  const readingBufferSec = Math.min(90, Math.round(unreadCharCount / 18));
+  const secondNudgeFactor = trailingIdleCount > 0 ? 1.35 : 1;
+  return Math.round((baseSeconds + readingBufferSec) * secondNudgeFactor);
+}
+
+function shouldConsiderIdleForMessage(lastMsg: ChatMessage): boolean {
+  const text = lastMsg.content.trim().toLowerCase();
+  if (!text) return false;
+  // Never trigger idle after natural closings or tiny passive acknowledgements
+  if (
+    /^(ok|okay|k|kk|lol|lmao|haha+|hehe+|nice|cool|true|yeah|yep|yup|nah|nope|bet|gn|goodnight|good night|night|bye|cya|see ya|ttyl|talk later|brb|gtg)[\s!.?~]*$/i.test(
+      text,
+    ) ||
+    /\b(good\s*night|going to sleep|gonna sleep|talk later|see you tomorrow|catch you later|ttyl|bye+)\b/i.test(
+      text,
+    )
+  ) {
+    return false;
+  }
+  // Questions or direct prompts have higher chance of a follow-up (~75%); statements only ~35%
+  const hasQuestion = text.includes('?');
+  const probability = hasQuestion ? 0.75 : 0.35;
+  return Math.random() < probability;
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'));
+      return;
+    }
+    const timer = window.setTimeout(resolve, ms);
+    signal?.addEventListener(
+      'abort',
+      () => {
+        window.clearTimeout(timer);
+        reject(new DOMException('Aborted', 'AbortError'));
+      },
+      { once: true },
+    );
+  });
+}
+
+export default function App() {
+  const [state, setState] = useState<AppState>(createDefaultState);
+  const [hydrated, setHydrated] = useState(false);
+  const [activeTab, setActiveTab] = useState<MainTab>('chats');
+  const [activeChatId, setActiveChatId] = useState<string | null>(null);
+  const [koboldStatus, setKoboldStatus] = useState<{ online: boolean; model: string | null }>({
+    online: false,
+    model: null,
+  });
+
+  // Live typing / generation state per chat
+  const [typingCharByChat, setTypingCharByChat] = useState<Record<string, CharacterCard | null>>({});
+  const [streamingByChat, setStreamingByChat] = useState<
+    Record<string, { character: CharacterCard; bubbles: string[] } | null>
+  >({});
+  const [generatingChats, setGeneratingChats] = useState<Record<string, boolean>>({});
+  const [summarizingChats, setSummarizingChats] = useState<Record<string, boolean>>({});
+
+  // Modals & notifications
+  const [createGroupOpen, setCreateGroupOpen] = useState(false);
+  const [editingCharacter, setEditingCharacter] = useState<CharacterCard | 'new' | null>(null);
+  const [forwardingMessage, setForwardingMessage] = useState<ChatMessage | null>(null);
+  const [toast, setToast] = useState<{ text: string; chatId?: string } | null>(null);
+
+  // Refs for timers, aborts & latest state access inside async loops
+  const stateRef = useRef<AppState>(state);
+  stateRef.current = state;
+
+  const activeChatIdRef = useRef<string | null>(activeChatId);
+  activeChatIdRef.current = activeChatId;
+
+  const userTypingChatIdRef = useRef<string | null>(null);
+  const autoReplyTimersRef = useRef<Record<string, number>>({});
+  const emojiTimersRef = useRef<Record<string, number>>({});
+  const abortControllersRef = useRef<Record<string, AbortController>>({});
+  const summarizingRef = useRef<Record<string, boolean>>({});
+  const idleNudgeCountRef = useRef<Record<string, number>>({});
+  const idleCheckedMsgIdRef = useRef<Record<string, string>>({});
+  const pendingUserMsgsRef = useRef<Record<string, ChatMessage[]>>({});
+  const lastPromptBuiltAtRef = useRef<Record<string, number>>({});
+
+  const showToast = useCallback((text: string, chatId?: string) => {
+    const next = { text, chatId };
+    setToast(next);
+    window.setTimeout(() => {
+      setToast((cur) => (cur === next ? null : cur));
+    }, chatId ? 6500 : 3200);
+  }, []);
+
+  // Load persisted state from shared server storage (data/state.json)
+  useEffect(() => {
+    loadAppState().then(({ state: loaded }) => {
+      setState(loaded);
+      setHydrated(true);
+    });
+  }, []);
+
+  // Refresh state when returning to tab (keeps PC <-> Phone synced seamlessly)
+  useEffect(() => {
+    const onFocus = () => {
+      if (Object.values(abortControllersRef.current).length > 0) return;
+      loadAppState().then(({ state: loaded, source }) => {
+        if (source === 'server' && loaded.updatedAt > stateRef.current.updatedAt) {
+          setState(loaded);
+        }
+      });
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, []);
+
+  // Apply theme to document root
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', state.settings.theme);
+  }, [state.settings.theme]);
+
+  // Debounced save to server/localStorage
+  useEffect(() => {
+    if (!hydrated) return;
+    const t = window.setTimeout(() => {
+      saveAppState(state);
+    }, 320);
+    return () => window.clearTimeout(t);
+  }, [state, hydrated]);
+
+  // Check KoboldCpp status on boot & when URL changes
+  const testKobold = useCallback(async () => {
+    const res = await checkKoboldModel(stateRef.current.settings.koboldUrl);
+    setKoboldStatus(res);
+  }, []);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    testKobold();
+    const interval = window.setInterval(testKobold, 25_000);
+    return () => window.clearInterval(interval);
+  }, [hydrated, state.settings.koboldUrl, testKobold]);
+
+  // Helper to update state with fresh updatedAt
+  const updateState = useCallback((updater: (prev: AppState) => AppState) => {
+    setState((prev) => {
+      const next = updater(prev);
+      return { ...next, updatedAt: Date.now() };
+    });
+  }, []);
+
+  const updateChatById = useCallback(
+    (chatId: string, updater: (chat: ChatSession) => ChatSession) => {
+      updateState((prev) => ({
+        ...prev,
+        chats: prev.chats.map((c) => (c.id === chatId ? updater(c) : c)),
+      }));
+    },
+    [updateState],
+  );
+
+  // Stop any running generation for a chat
+  const stopGeneration = useCallback((chatId: string) => {
+    const ctrl = abortControllersRef.current[chatId];
+    if (ctrl) {
+      ctrl.abort();
+      delete abortControllersRef.current[chatId];
+    }
+    if (autoReplyTimersRef.current[chatId]) {
+      window.clearTimeout(autoReplyTimersRef.current[chatId]);
+      delete autoReplyTimersRef.current[chatId];
+    }
+    if (emojiTimersRef.current[chatId]) {
+      window.clearTimeout(emojiTimersRef.current[chatId]);
+      delete emojiTimersRef.current[chatId];
+    }
+    delete pendingUserMsgsRef.current[chatId];
+    setTypingCharByChat((prev) => ({ ...prev, [chatId]: null }));
+    setStreamingByChat((prev) => ({ ...prev, [chatId]: null }));
+    setGeneratingChats((prev) => ({ ...prev, [chatId]: false }));
+  }, []);
+
+  // Execute autonomous AI actions ([[CREATE_GROUP]], [[SEND_GROUP]], [[SEND_DM]], [[REACT]], [[VOICE]], [[PHOTO]], [[STATUS]])
+  const executeAiActions = useCallback(
+    (actions: AiParsedAction[], actor: CharacterCard, sourceChatId: string) => {
+      if (actions.length === 0) return;
+      const cur = stateRef.current;
+
+      const notifyBackground = (title: string, preview: string, targetChatId: string) => {
+        const targetChat = stateRef.current.chats.find((c) => c.id === targetChatId);
+        if (targetChat?.muted || stateRef.current.settings.doNotDisturb) return;
+        showToast(`${title}: ${preview}`, targetChatId);
+        if (stateRef.current.settings.behavior.notificationSoundEnabled) {
+          playNotificationChime();
+        }
+        sendBrowserNotification(title, preview, () => {
+          setActiveTab('chats');
+          setActiveChatId(targetChatId);
+          updateChatById(targetChatId, (c) => ({ ...c, unreadCount: 0 }));
+        });
+      };
+
+      for (const action of actions) {
+        if (action.type === 'react' && cur.settings.behavior.aiEmojiReactionsEnabled) {
+          updateChatById(sourceChatId, (c) => {
+            // Find the latest message NOT from this actor to react to
+            let targetIdx = -1;
+            for (let i = c.messages.length - 1; i >= 0; i--) {
+              if (c.messages[i].senderId !== actor.id && c.messages[i].senderId !== 'system') {
+                targetIdx = i;
+                break;
+              }
+            }
+            if (targetIdx === -1) return c;
+            const target = c.messages[targetIdx];
+            const existing = target.reactions || [];
+            if (existing.some((r) => r.emoji === action.emoji && r.byId === actor.id)) {
+              return c;
+            }
+            const updatedMsg: ChatMessage = {
+              ...target,
+              reactions: [...existing, { emoji: action.emoji, byId: actor.id }],
+            };
+            const nextMsgs = [...c.messages];
+            nextMsgs[targetIdx] = updatedMsg;
+            return { ...c, messages: nextMsgs };
+          });
+        } else if (action.type === 'voice' && cur.settings.behavior.richMediaEnabled) {
+          const now = Date.now();
+          const msg: ChatMessage = {
+            id: createId('msg'),
+            senderId: actor.id,
+            senderName: actor.alias || actor.name,
+            content: action.transcript,
+            kind: 'voice',
+            durationSec: action.durationSec,
+            timestamp: now,
+          };
+          updateChatById(sourceChatId, (c) => ({
+            ...c,
+            messages: [...c.messages, msg],
+            lastActivityAt: now,
+            unreadCount: activeChatIdRef.current === sourceChatId ? 0 : c.unreadCount + 1,
+          }));
+          if (activeChatIdRef.current !== sourceChatId) {
+            notifyBackground(actor.alias || actor.name, `[Voice ${action.durationSec}"]`, sourceChatId);
+          }
+        } else if (action.type === 'photo' && cur.settings.behavior.richMediaEnabled) {
+          const now = Date.now();
+          const msg: ChatMessage = {
+            id: createId('msg'),
+            senderId: actor.id,
+            senderName: actor.alias || actor.name,
+            content: action.description,
+            kind: 'photo',
+            timestamp: now,
+          };
+          updateChatById(sourceChatId, (c) => ({
+            ...c,
+            messages: [...c.messages, msg],
+            lastActivityAt: now,
+            unreadCount: activeChatIdRef.current === sourceChatId ? 0 : c.unreadCount + 1,
+          }));
+          if (activeChatIdRef.current !== sourceChatId) {
+            notifyBackground(actor.alias || actor.name, `[Photo] ${action.description}`, sourceChatId);
+          }
+        } else if (action.type === 'status' && cur.settings.behavior.dynamicStatusEnabled) {
+          updateState((prev) => ({
+            ...prev,
+            characters: prev.characters.map((ch) =>
+              ch.id === actor.id ? { ...ch, statusText: action.status } : ch,
+            ),
+          }));
+        } else if (action.type === 'mood' && cur.settings.behavior.dynamicStatusEnabled) {
+          updateState((prev) => ({
+            ...prev,
+            characters: prev.characters.map((ch) =>
+              ch.id === actor.id ? { ...ch, mood: action.mood } : ch,
+            ),
+          }));
+        } else if (action.type === 'sticker' && cur.settings.behavior.richMediaEnabled) {
+          const q = action.name.trim().toLowerCase();
+          const match =
+            cur.stickers.find((s) => s.name.toLowerCase() === q) ||
+            cur.stickers.find(
+              (s) => s.name.toLowerCase().includes(q) || q.includes(s.name.toLowerCase()),
+            );
+          if (match) {
+            const now = Date.now();
+            const msg: ChatMessage = {
+              id: createId('msg'),
+              senderId: actor.id,
+              senderName: actor.alias || actor.name,
+              content: match.name,
+              kind: 'sticker',
+              photoDataUrl: match.dataUrl,
+              timestamp: now,
+            };
+            updateChatById(sourceChatId, (c) => ({
+              ...c,
+              messages: [...c.messages, msg],
+              lastActivityAt: now,
+              unreadCount: activeChatIdRef.current === sourceChatId ? 0 : c.unreadCount + 1,
+            }));
+            if (activeChatIdRef.current !== sourceChatId) {
+              notifyBackground(actor.alias || actor.name, `[Sticker: ${match.name}]`, sourceChatId);
+            }
+          }
+        } else if (action.type === 'create_group' && cur.settings.behavior.allowAiCreateGroup) {
+          const matchedIds = new Set<string>([actor.id]);
+          for (const rawName of action.memberNames) {
+            const q = rawName.toLowerCase();
+            const found = cur.characters.find(
+              (c) =>
+                c.name.toLowerCase() === q ||
+                (c.alias && c.alias.toLowerCase() === q) ||
+                c.name.toLowerCase().includes(q) ||
+                (c.alias && c.alias.toLowerCase().includes(q)),
+            );
+            if (found) matchedIds.add(found.id);
+          }
+
+          const targetMemberIds = Array.from(matchedIds).sort();
+          const titleLower = action.title.trim().toLowerCase();
+
+          // Check if a group with the exact same members (or exact same title including this actor) already exists
+          const existingGroup = stateRef.current.chats.find((c) => {
+            if (c.type !== 'group') return false;
+            const sameMembers =
+              c.memberIds.length === targetMemberIds.length &&
+              [...c.memberIds].sort().every((id, idx) => id === targetMemberIds[idx]);
+            const sameTitleWithActor =
+              titleLower.length > 0 &&
+              c.title.trim().toLowerCase() === titleLower &&
+              c.memberIds.includes(actor.id);
+            return sameMembers || sameTitleWithActor;
+          });
+
+          const now = Date.now();
+
+          if (existingGroup) {
+            // Reuse existing group instead of creating a duplicate!
+            if (action.initialMessage) {
+              const msg: ChatMessage = {
+                id: createId('msg'),
+                senderId: actor.id,
+                senderName: actor.alias || actor.name,
+                content: action.initialMessage,
+                timestamp: now,
+              };
+              updateChatById(existingGroup.id, (c) => ({
+                ...c,
+                messages: [...c.messages, msg],
+                lastActivityAt: now,
+                unreadCount: activeChatIdRef.current === existingGroup.id ? 0 : c.unreadCount + 1,
+              }));
+              if (activeChatIdRef.current !== existingGroup.id) {
+                const preview =
+                  action.initialMessage.length > 50
+                    ? `${action.initialMessage.slice(0, 50)}...`
+                    : action.initialMessage;
+                showToast(
+                  `${actor.alias || actor.name} (${existingGroup.title}): ${preview}`,
+                  existingGroup.id,
+                );
+              }
+            }
+          } else {
+            const newGroupId = createId('group');
+            const initialMessages: ChatMessage[] = action.initialMessage
+              ? [
+                  {
+                    id: createId('msg'),
+                    senderId: actor.id,
+                    senderName: actor.alias || actor.name,
+                    content: action.initialMessage,
+                    timestamp: now,
+                  },
+                ]
+              : [];
+
+            const newGroup: ChatSession = {
+              id: newGroupId,
+              type: 'group',
+              title: action.title,
+              memberIds: targetMemberIds,
+              chatScenario: `Group created by ${actor.name}.`,
+              chatMemory: '',
+              messages: initialMessages,
+              unreadCount: initialMessages.length > 0 ? 1 : 0,
+              lastActivityAt: now,
+              createdAt: now,
+              groupMaxTurns: cur.settings.behavior.defaultGroupMaxTurns,
+            };
+
+            updateState((prev) => ({
+              ...prev,
+              chats: [newGroup, ...prev.chats],
+            }));
+
+            showToast(
+              `${actor.alias || actor.name} created group "${action.title}" — tap to open`,
+              newGroupId,
+            );
+          }
+        } else if (action.type === 'send_group') {
+          const q = action.groupTitle.trim().toLowerCase();
+          const actorGroups = stateRef.current.chats.filter(
+            (c) => c.type === 'group' && c.memberIds.includes(actor.id),
+          );
+          let targetGroup = actorGroups.find(
+            (c) =>
+              c.title.trim().toLowerCase() === q ||
+              c.title.trim().toLowerCase().includes(q) ||
+              q.includes(c.title.trim().toLowerCase()),
+          );
+          // Fallback: match by member names mentioned inside groupTitle, or sole group if actor is only in 1
+          if (!targetGroup && actorGroups.length > 0) {
+            targetGroup =
+              actorGroups.find((g) =>
+                g.memberIds.some((mid) => {
+                  const ch = cur.characters.find((x) => x.id === mid);
+                  return ch && ch.id !== actor.id && q.includes(ch.name.toLowerCase());
+                }),
+              ) || (actorGroups.length === 1 ? actorGroups[0] : undefined);
+          }
+          if (targetGroup) {
+            const now = Date.now();
+            const msg: ChatMessage = {
+              id: createId('msg'),
+              senderId: actor.id,
+              senderName: actor.alias || actor.name,
+              content: action.content,
+              timestamp: now,
+            };
+            updateChatById(targetGroup.id, (c) => ({
+              ...c,
+              messages: [...c.messages, msg],
+              lastActivityAt: now,
+              unreadCount: activeChatIdRef.current === targetGroup.id ? 0 : c.unreadCount + 1,
+            }));
+            if (activeChatIdRef.current !== targetGroup.id) {
+              const preview =
+                action.content.length > 50 ? `${action.content.slice(0, 50)}...` : action.content;
+              showToast(
+                `${actor.alias || actor.name} (${targetGroup.title}): ${preview}`,
+                targetGroup.id,
+              );
+            }
+          }
+        } else if (action.type === 'send_dm' && cur.settings.behavior.allowAiSideDm) {
+          const now = Date.now();
+          const dmMsg: ChatMessage = {
+            id: createId('msg'),
+            senderId: actor.id,
+            senderName: actor.alias || actor.name,
+            content: action.content,
+            timestamp: now,
+          };
+
+          const existingDm = stateRef.current.chats.find(
+            (c) => c.type === 'dm' && c.memberIds.length === 1 && c.memberIds[0] === actor.id,
+          );
+
+          let targetDmId: string;
+          if (existingDm) {
+            targetDmId = existingDm.id;
+            updateChatById(existingDm.id, (c) => ({
+              ...c,
+              messages: [...c.messages, dmMsg],
+              lastActivityAt: now,
+              unreadCount: activeChatIdRef.current === existingDm.id ? 0 : c.unreadCount + 1,
+            }));
+          } else {
+            targetDmId = createId('chat');
+            const newDm: ChatSession = {
+              id: targetDmId,
+              type: 'dm',
+              title: actor.alias || actor.name,
+              memberIds: [actor.id],
+              chatScenario: '',
+              chatMemory: '',
+              messages: [dmMsg],
+              unreadCount: 1,
+              lastActivityAt: now,
+              createdAt: now,
+            };
+            updateState((prev) => ({
+              ...prev,
+              chats: [newDm, ...prev.chats],
+            }));
+          }
+
+          if (activeChatIdRef.current !== targetDmId) {
+            const preview =
+              action.content.length > 55 ? `${action.content.slice(0, 55)}...` : action.content;
+            showToast(`${actor.alias || actor.name} (DM): ${preview}`, targetDmId);
+          }
+        }
+      }
+    },
+    [showToast, updateChatById, updateState],
+  );
+
+  // Core AI turn runner: generates and delivers multi-bubble replies with realistic typing indicators
+  const runCharacterTurn = useCallback(
+    async (params: {
+      chatId: string;
+      character: CharacterCard;
+      mode:
+        | 'normal'
+        | 'first_mes_adapter'
+        | 'idle_reaction'
+        | 'emoji_reaction'
+        | 'living_world'
+        | 'continue';
+      idleSeconds?: number;
+      userIsTyping?: boolean;
+      reactionContext?: { emoji: string; targetMessage: ChatMessage };
+      unseenUserMessages?: ChatMessage[];
+      signal: AbortSignal;
+    }): Promise<ChatMessage | null> => {
+      const {
+        chatId,
+        character,
+        mode,
+        idleSeconds,
+        userIsTyping,
+        reactionContext,
+        unseenUserMessages,
+        signal,
+      } = params;
+      const cur = stateRef.current;
+      const chat = cur.chats.find((c) => c.id === chatId);
+      if (!chat) return null;
+
+      const persona =
+        cur.personas.find((p) => p.id === (chat.personaId || cur.settings.activePersonaId)) ||
+        cur.personas[0];
+      const preset =
+        cur.settings.presets.find((p) => p.id === cur.settings.activePresetId) ||
+        cur.settings.presets[0];
+      const members = chat.memberIds
+        .map((id) => cur.characters.find((c) => c.id === id))
+        .filter((x): x is CharacterCard => Boolean(x));
+
+      // Mark user's recent messages as read as soon as character starts typing
+      const isSilentPreflight = mode === 'idle_reaction' || mode === 'living_world';
+      if (!isSilentPreflight) {
+        updateChatById(chatId, (c) => ({
+          ...c,
+          messages: c.messages.map((m) => (m.senderId === 'user' ? { ...m, read: true } : m)),
+        }));
+        setTypingCharByChat((prev) => ({ ...prev, [chatId]: character }));
+      }
+
+      // Record exact timestamp when this prompt snapshots the chat history
+      lastPromptBuiltAtRef.current[chatId] = Date.now();
+
+      const apiMessages = buildConversationMessages({
+        chat: stateRef.current.chats.find((c) => c.id === chatId) || chat,
+        character,
+        persona,
+        prompts: cur.settings.prompts,
+        behavior: cur.settings.behavior,
+        allMembers: members,
+        allCharacters: cur.characters,
+        allChats: stateRef.current.chats,
+        lorebook: cur.lorebook,
+        stickers: cur.stickers,
+        contextMessages: preset.contextMessages,
+        mode,
+        idleSeconds,
+        userIsTyping,
+        reactionContext,
+        unseenUserMessages,
+      });
+
+      const useStreaming =
+        cur.settings.behavior.streamingEnabled &&
+        !isSilentPreflight &&
+        activeChatIdRef.current === chatId;
+
+      let rawOutput: string;
+      if (useStreaming) {
+        rawOutput = await generateChatCompletionStream({
+          baseUrl: cur.settings.koboldUrl,
+          messages: apiMessages,
+          preset,
+          signal,
+          onDelta: (accumulated) => {
+            // Hide incomplete <think> blocks and partial [[ACTION:...]] tags while streaming
+            const visibleRaw = accumulated
+              .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '')
+              .replace(
+                /\[{1,2}\s*(?:SEND_DM|PRIVATE_DM|DM|SEND_GROUP|CREATE_GROUP|REACT|VOICE|AUDIO|PHOTO|IMAGE|PIC|SELFIE|STATUS|MOOD|STICKER|SKIP)[\s\S]*$/i,
+                '',
+              )
+              .trim();
+
+            const liveBubbles = cleanAndSplitBubbles(
+              visibleRaw,
+              character.name,
+              cur.settings.prompts.bubbleDelimiter,
+              cur.settings.prompts.stripRoleplayAsterisks,
+            );
+
+            if (liveBubbles.length > 0) {
+              setStreamingByChat((prev) => ({
+                ...prev,
+                [chatId]: { character, bubbles: liveBubbles },
+              }));
+              if (
+                stateRef.current.settings.behavior.typingSoundEnabled &&
+                activeChatIdRef.current === chatId
+              ) {
+                playTypingTick();
+              }
+            }
+          },
+        });
+        setStreamingByChat((prev) => ({ ...prev, [chatId]: null }));
+      } else {
+        rawOutput = await generateChatCompletion({
+          baseUrl: cur.settings.koboldUrl,
+          messages: apiMessages,
+          preset,
+          signal,
+        });
+      }
+
+      // If in idle or living_world mode and the character decides staying silent makes more sense,
+      // stay completely quiet without showing typing indicators.
+      if (isSilentPreflight && isIdleSkipResponse(rawOutput)) {
+        if (mode === 'idle_reaction') {
+          idleNudgeCountRef.current[chatId] = 99;
+        }
+        setTypingCharByChat((prev) => ({ ...prev, [chatId]: null }));
+        return null;
+      }
+
+      const { cleanedText, actions } = extractAiActions(rawOutput);
+
+      let bubbles = cleanAndSplitBubbles(
+        cleanedText,
+        character.name,
+        cur.settings.prompts.bubbleDelimiter,
+        cur.settings.prompts.stripRoleplayAsterisks,
+      );
+
+      // Strictly cap idle / sleep mode to at most 2 messages total until user replies
+      if (mode === 'idle_reaction') {
+        const latestChat = stateRef.current.chats.find((c) => c.id === chatId);
+        const alreadySentIdle = latestChat ? countTrailingIdleMessages(latestChat.messages) : 0;
+        const cap = Math.min(2, Math.max(1, cur.settings.behavior.idleMaxNudges));
+        const remaining = Math.max(0, cap - alreadySentIdle);
+        bubbles = bubbles.slice(0, remaining);
+      } else if (mode === 'living_world') {
+        bubbles = bubbles.slice(0, 2);
+      }
+
+      if (bubbles.length === 0) {
+        setTypingCharByChat((prev) => ({ ...prev, [chatId]: null }));
+        if (actions.length > 0) {
+          executeAiActions(actions, character, chatId);
+        }
+        return null;
+      }
+
+      // Now that we know silent preflight will actually send a message, show typing indicator naturally
+      if (isSilentPreflight) {
+        setTypingCharByChat((prev) => ({ ...prev, [chatId]: character }));
+      }
+
+      const { realisticTypingDelay, bubbleDelayMinMs, bubbleDelayMaxMs } = cur.settings.behavior;
+      let lastDelivered: ChatMessage | null = null;
+
+      for (let i = 0; i < bubbles.length; i++) {
+        const bubbleText = bubbles[i];
+        if (!useStreaming) {
+          if (i > 0) {
+            setTypingCharByChat((prev) => ({ ...prev, [chatId]: character }));
+            const delay = computeBubbleTypingDelay(
+              bubbleText,
+              bubbleDelayMinMs,
+              bubbleDelayMaxMs,
+              realisticTypingDelay,
+            );
+            await sleep(delay, signal);
+          } else if (realisticTypingDelay) {
+            // Small natural pause before first bubble lands
+            await sleep(Math.min(550, Math.max(200, bubbleDelayMinMs * 0.45)), signal);
+          }
+        }
+
+        const parsedBubble = cur.settings.behavior.richMediaEnabled
+          ? parseNaturalMediaBubble(bubbleText)
+          : { kind: 'text' as const, content: bubbleText };
+
+        const msg: ChatMessage = {
+          id: createId('msg'),
+          senderId: character.id,
+          senderName: character.alias || character.name,
+          content: parsedBubble.content,
+          ...(parsedBubble.kind !== 'text' ? { kind: parsedBubble.kind } : {}),
+          ...(parsedBubble.durationSec ? { durationSec: parsedBubble.durationSec } : {}),
+          timestamp: Date.now(),
+          ...(mode === 'idle_reaction' || mode === 'living_world' ? { isIdleNudge: true } : {}),
+        };
+
+        lastDelivered = msg;
+
+        updateChatById(chatId, (c) => ({
+          ...c,
+          messages: [...c.messages, msg],
+          lastActivityAt: msg.timestamp,
+          unreadCount: activeChatIdRef.current === chatId ? 0 : c.unreadCount + 1,
+        }));
+
+        // Show phone-style push notification + chime if message arrives in a background chat
+        if (activeChatIdRef.current !== chatId && i === 0) {
+          const targetChat = stateRef.current.chats.find((c) => c.id === chatId);
+          if (!targetChat?.muted && !stateRef.current.settings.doNotDisturb) {
+            const preview = bubbleText.length > 60 ? `${bubbleText.slice(0, 60)}...` : bubbleText;
+            const title = character.alias || character.name;
+            showToast(`${title}: ${preview}`, chatId);
+            if (stateRef.current.settings.behavior.notificationSoundEnabled) {
+              playNotificationChime();
+            }
+            sendBrowserNotification(title, preview, () => {
+              setActiveTab('chats');
+              setActiveChatId(chatId);
+              updateChatById(chatId, (c) => ({ ...c, unreadCount: 0 }));
+            });
+          }
+        }
+      }
+
+      setTypingCharByChat((prev) => ({ ...prev, [chatId]: null }));
+      if (actions.length > 0) {
+        executeAiActions(actions, character, chatId);
+      } else if (mode === 'normal') {
+        // Fallback Action Dispatcher for quantized models (e.g. IQ2_M) that agreed in prose
+        // to send a group message or side-DM but forgot to emit the [[SEND_GROUP]] / [[SEND_DM]] tag.
+        const latestChat = stateRef.current.chats.find((c) => c.id === chatId);
+        if (latestChat) {
+          const actorGroups = stateRef.current.chats.filter(
+            (c) => c.type === 'group' && c.memberIds.includes(character.id),
+          );
+          const lastUserMsg = [...latestChat.messages]
+            .reverse()
+            .find((m) => m.senderId === 'user');
+          const intent = detectCrossChatIntent({
+            isGroup: latestChat.type === 'group',
+            userText: lastUserMsg?.content || '',
+            aiText: cleanedText,
+            hasExistingGroups: actorGroups.length > 0,
+            allowAiSideDm: cur.settings.behavior.allowAiSideDm,
+          });
+
+          if (intent) {
+            try {
+              const existingGroupsText = actorGroups
+                .map((g) => {
+                  const mNames = g.memberIds
+                    .map((id) => cur.characters.find((ch) => ch.id === id)?.name)
+                    .filter(Boolean)
+                    .join(', ');
+                  return `"${g.title}" (${mNames})`;
+                })
+                .join('; ');
+
+              const actionPrompt = buildCrossChatActionMessages({
+                intent,
+                character,
+                persona,
+                recentMessages: latestChat.messages,
+                existingGroupsText,
+              });
+
+              const actionRaw = await generateChatCompletion({
+                baseUrl: cur.settings.koboldUrl,
+                messages: actionPrompt,
+                preset: {
+                  ...preset,
+                  temperature: 0.25,
+                  max_tokens: 140,
+                  stopSequences: [],
+                },
+                signal,
+              });
+
+              const { actions: dispatched } = extractAiActions(actionRaw);
+              if (dispatched.length > 0) {
+                executeAiActions(dispatched, character, chatId);
+              }
+            } catch {
+              // Ignore dispatcher errors or aborts silently
+            }
+          }
+        }
+      }
+      return lastDelivered;
+    },
+    [executeAiActions, showToast, updateChatById],
+  );
+
+  // Rolling internal memory summarizer (consolidates older messages into chatMemory)
+  const summarizeChatMemory = useCallback(
+    async (chatId: string, force = false) => {
+      if (summarizingRef.current[chatId]) return;
+      if (!force && Object.keys(abortControllersRef.current).length > 0) return;
+
+      const cur = stateRef.current;
+      const chat = cur.chats.find((c) => c.id === chatId);
+      if (!chat || chat.messages.length === 0) return;
+
+      const nonSystem = chat.messages.filter((m) => m.senderId !== 'system');
+      const lastIdx = chat.lastSummarizedMessageId
+        ? nonSystem.findIndex((m) => m.id === chat.lastSummarizedMessageId)
+        : -1;
+      const unsummarized = lastIdx >= 0 ? nonSystem.slice(lastIdx + 1) : nonSystem;
+
+      let toSummarize: ChatMessage[];
+      if (force) {
+        toSummarize = unsummarized.length > 0 ? unsummarized : nonSystem.slice(-60);
+      } else {
+        const threshold = Math.max(10, cur.settings.behavior.autoSummarizeEvery || 24);
+        const keepRecent = 8;
+        if (unsummarized.length < threshold) return;
+        toSummarize = unsummarized.slice(0, Math.max(1, unsummarized.length - keepRecent));
+      }
+
+      if (toSummarize.length === 0) return;
+
+      const members = chat.memberIds
+        .map((id) => cur.characters.find((c) => c.id === id))
+        .filter((x): x is CharacterCard => Boolean(x));
+      const persona =
+        cur.personas.find((p) => p.id === (chat.personaId || cur.settings.activePersonaId)) ||
+        cur.personas[0];
+      const basePreset =
+        cur.settings.presets.find((p) => p.id === cur.settings.activePresetId) ||
+        cur.settings.presets[0];
+
+      const summaryPreset = {
+        ...basePreset,
+        temperature: Math.min(0.4, basePreset.temperature),
+        max_tokens: 420,
+        stopSequences: [],
+      };
+
+      summarizingRef.current[chatId] = true;
+      setSummarizingChats((prev) => ({ ...prev, [chatId]: true }));
+
+      try {
+        const apiMessages = buildMemorySummaryMessages({
+          chat,
+          members,
+          persona,
+          prompts: cur.settings.prompts,
+          messagesToSummarize: toSummarize,
+        });
+
+        const raw = await generateChatCompletion({
+          baseUrl: cur.settings.koboldUrl,
+          messages: apiMessages,
+          preset: summaryPreset,
+        });
+
+        const cleaned = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+        if (cleaned) {
+          const lastCovered = toSummarize[toSummarize.length - 1];
+          updateChatById(chatId, (c) => ({
+            ...c,
+            chatMemory: cleaned,
+            lastSummarizedMessageId: lastCovered.id,
+            lastSummarizedAt: Date.now(),
+          }));
+          if (force) {
+            showToast('Chat memory updated.');
+          }
+        }
+      } catch (err) {
+        if (force) {
+          showToast((err as Error)?.message || 'Failed to summarize memory');
+        }
+      } finally {
+        delete summarizingRef.current[chatId];
+        setSummarizingChats((prev) => ({ ...prev, [chatId]: false }));
+      }
+    },
+    [showToast, updateChatById],
+  );
+
+  // Trigger AI response for DM or Live Group
+  const triggerReply = useCallback(
+    async (
+      chatId: string,
+      mode:
+        | 'normal'
+        | 'first_mes_adapter'
+        | 'idle_reaction'
+        | 'emoji_reaction'
+        | 'living_world'
+        | 'continue' = 'normal',
+      options?: {
+        idleSeconds?: number;
+        userIsTyping?: boolean;
+        specificCharacterId?: string;
+        reactionContext?: { emoji: string; targetMessage: ChatMessage };
+        unseenUserMessages?: ChatMessage[];
+      },
+    ) => {
+      // Cancel any pending auto-reply timer
+      if (autoReplyTimersRef.current[chatId]) {
+        window.clearTimeout(autoReplyTimersRef.current[chatId]);
+        delete autoReplyTimersRef.current[chatId];
+      }
+
+      // If a generation is already running for this chat, keep pending user messages
+      // queued so the finally block triggers a follow-up right after the current turn finishes.
+      if (abortControllersRef.current[chatId]) {
+        return;
+      }
+
+      const cur = stateRef.current;
+      const chat = cur.chats.find((c) => c.id === chatId);
+      if (!chat) return;
+
+      const members = chat.memberIds
+        .map((id) => cur.characters.find((c) => c.id === id))
+        .filter((x): x is CharacterCard => Boolean(x));
+
+      if (members.length === 0) {
+        showToast('No character members in this chat.');
+        return;
+      }
+
+      const ctrl = new AbortController();
+      abortControllersRef.current[chatId] = ctrl;
+      setGeneratingChats((prev) => ({ ...prev, [chatId]: true }));
+
+      try {
+        if (chat.type === 'dm' || mode === 'first_mes_adapter' || options?.specificCharacterId) {
+          const targetChar =
+            members.find((m) => m.id === options?.specificCharacterId) || members[0];
+          await runCharacterTurn({
+            chatId,
+            character: targetChar,
+            mode,
+            idleSeconds: options?.idleSeconds,
+            userIsTyping: options?.userIsTyping,
+            reactionContext: options?.reactionContext,
+            unseenUserMessages: options?.unseenUserMessages,
+            signal: ctrl.signal,
+          });
+        } else {
+          // Live group burst
+          const maxTurns = chat.groupMaxTurns ?? cur.settings.behavior.defaultGroupMaxTurns;
+          const lastMsg =
+            options?.unseenUserMessages?.[options.unseenUserMessages.length - 1] ||
+            chat.messages[chat.messages.length - 1];
+          const speakerQueue = pickGroupSpeakerQueue({
+            chat,
+            members,
+            maxTurns:
+              mode === 'idle_reaction' || mode === 'emoji_reaction'
+                ? 1
+                : mode === 'living_world'
+                  ? Math.min(2, members.length)
+                  : maxTurns,
+            lastMessage: lastMsg,
+          });
+
+          const spokenIds = new Set<string>();
+          for (let i = 0; i < speakerQueue.length; i++) {
+            const speaker = speakerQueue[i];
+            if (i > 0) {
+              await sleep(900 + Math.random() * 1100, ctrl.signal);
+            }
+            const delivered = await runCharacterTurn({
+              chatId,
+              character: speaker,
+              mode: i === 0 ? mode : 'normal',
+              idleSeconds: options?.idleSeconds,
+              userIsTyping: i === 0 ? options?.userIsTyping : undefined,
+              reactionContext: i === 0 ? options?.reactionContext : undefined,
+              unseenUserMessages: i === 0 ? options?.unseenUserMessages : undefined,
+              signal: ctrl.signal,
+            });
+            spokenIds.add(speaker.id);
+
+            // If this speaker @mentioned another member who hasn't spoken yet, let them jump in next
+            if (delivered && i + 1 < maxTurns) {
+              const mentionedNext = members.find(
+                (m) =>
+                  m.id !== speaker.id &&
+                  !spokenIds.has(m.id) &&
+                  delivered.content.toLowerCase().includes(`@${m.name.toLowerCase()}`),
+              );
+              if (mentionedNext && !speakerQueue.slice(i + 1).some((s) => s.id === mentionedNext.id)) {
+                speakerQueue.splice(i + 1, 0, mentionedNext);
+              }
+            }
+          }
+        }
+      } catch (err) {
+        if ((err as Error)?.name !== 'AbortError') {
+          showToast((err as Error)?.message || 'Failed to reach KoboldCpp');
+        }
+      } finally {
+        delete abortControllersRef.current[chatId];
+        setTypingCharByChat((prev) => ({ ...prev, [chatId]: null }));
+        setStreamingByChat((prev) => ({ ...prev, [chatId]: null }));
+        setGeneratingChats((prev) => ({ ...prev, [chatId]: false }));
+
+        // Check if the user sent any messages AFTER the last prompt snapshot was built
+        const lastSnapshotAt = lastPromptBuiltAtRef.current[chatId] || 0;
+        const queued = pendingUserMsgsRef.current[chatId] || [];
+        const unseen = queued.filter((m) => m.timestamp > lastSnapshotAt);
+        delete pendingUserMsgsRef.current[chatId];
+
+        if (unseen.length > 0 && stateRef.current.settings.behavior.autoReplyEnabled) {
+          window.setTimeout(() => {
+            triggerReply(chatId, 'normal', { unseenUserMessages: unseen });
+          }, 550);
+        } else {
+          // Trigger silent rolling memory summary in background if threshold reached
+          if (stateRef.current.settings.behavior.autoSummarizeEnabled) {
+            window.setTimeout(() => {
+              summarizeChatMemory(chatId, false);
+            }, 1200);
+          }
+        }
+      }
+    },
+    [runCharacterTurn, showToast, summarizeChatMemory],
+  );
+
+  // Schedule auto-reply after user sends message(s)
+  const scheduleAutoReply = useCallback(
+    (chatId: string) => {
+      const behavior = stateRef.current.settings.behavior;
+      if (!behavior.autoReplyEnabled) return;
+
+      if (autoReplyTimersRef.current[chatId]) {
+        window.clearTimeout(autoReplyTimersRef.current[chatId]);
+      }
+
+      autoReplyTimersRef.current[chatId] = window.setTimeout(() => {
+        delete autoReplyTimersRef.current[chatId];
+        // If user doesn't allow interrupting while typing, postpone briefly if they are still typing
+        if (
+          !stateRef.current.settings.behavior.allowInterruptWhileTyping &&
+          userTypingChatIdRef.current === chatId
+        ) {
+          scheduleAutoReply(chatId);
+          return;
+        }
+        triggerReply(chatId, 'normal');
+      }, Math.max(400, behavior.autoReplyDelayMs));
+    },
+    [triggerReply],
+  );
+
+  // Idle / silence reaction watcher across active AND background chats
+  useEffect(() => {
+    if (!hydrated || !state.settings.behavior.idleReactionEnabled) return;
+
+    const interval = window.setInterval(() => {
+      const cur = stateRef.current;
+      const behavior = cur.settings.behavior;
+      if (!behavior.idleReactionEnabled) return;
+
+      // Avoid competing with any active LLM generation on local GPU
+      if (Object.keys(abortControllersRef.current).length > 0) return;
+
+      const activeId = activeChatIdRef.current;
+      const now = Date.now();
+      const maxRecentAgeSec = 6 * 3600; // Only recent chats (within 6h) send background follow-ups
+
+      const candidates: { chat: ChatSession; elapsedSec: number }[] = [];
+
+      for (const chat of cur.chats) {
+        const isCurrent = chat.id === activeId;
+        if (chat.muted) continue;
+        if (!isCurrent && (cur.settings.doNotDisturb || !behavior.idleBackgroundChats)) continue;
+        if (autoReplyTimersRef.current[chat.id] || emojiTimersRef.current[chat.id]) continue;
+        if (isCurrent && !behavior.allowInterruptWhileTyping && userTypingChatIdRef.current === chat.id) {
+          continue;
+        }
+        if (chat.messages.length === 0 || chat.memberIds.length === 0) continue;
+
+        const lastMsg = chat.messages[chat.messages.length - 1];
+        if (lastMsg.senderId === 'user') continue;
+        if (idleCheckedMsgIdRef.current[chat.id] === lastMsg.id) continue;
+
+        const maxIdleCap = Math.min(2, Math.max(1, behavior.idleMaxNudges));
+        const trailingIdleCount = countTrailingIdleMessages(chat.messages);
+        const memNudges = idleNudgeCountRef.current[chat.id] || 0;
+        if (trailingIdleCount >= maxIdleCap || memNudges >= maxIdleCap) continue;
+
+        const elapsedSec = (now - lastMsg.timestamp) / 1000;
+        const effectiveThresholdSec = computeEffectiveIdleSeconds(
+          chat.messages,
+          behavior.idleReactionSeconds,
+          trailingIdleCount,
+        );
+        if (elapsedSec >= effectiveThresholdSec && elapsedSec <= maxRecentAgeSec) {
+          // Mark this last message as evaluated so we don't re-roll every 1.5s
+          idleCheckedMsgIdRef.current[chat.id] = lastMsg.id;
+          if (!shouldConsiderIdleForMessage(lastMsg)) continue;
+          candidates.push({ chat, elapsedSec });
+        }
+      }
+
+      if (candidates.length === 0) return;
+
+      // Prioritize active chat if ready, otherwise pick the most recently active background chat
+      candidates.sort((a, b) => {
+        if (a.chat.id === activeId) return -1;
+        if (b.chat.id === activeId) return 1;
+        return a.elapsedSec - b.elapsedSec;
+      });
+
+      const chosen = candidates[0];
+      const isUserTypingHere = chosen.chat.id === activeId && userTypingChatIdRef.current === chosen.chat.id;
+      idleNudgeCountRef.current[chosen.chat.id] =
+        (idleNudgeCountRef.current[chosen.chat.id] || 0) + 1;
+      triggerReply(chosen.chat.id, 'idle_reaction', {
+        idleSeconds: chosen.elapsedSec,
+        userIsTyping: isUserTypingHere,
+      });
+    }, 1500);
+
+    return () => window.clearInterval(interval);
+  }, [hydrated, state.settings.behavior.idleReactionEnabled, triggerReply]);
+
+  // Trigger a spontaneous Living World event (DM check-in or autonomous group chatter)
+  const triggerLivingWorldEvent = useCallback(
+    (force = false) => {
+      const cur = stateRef.current;
+      const behavior = cur.settings.behavior;
+      if (!force && (!behavior.livingWorldEnabled || cur.settings.doNotDisturb)) return;
+      if (Object.keys(abortControllersRef.current).length > 0) return;
+
+      const activeId = activeChatIdRef.current;
+      const now = Date.now();
+      const minQuietMs = force ? 0 : 60_000;
+
+      const eligible: ChatSession[] = cur.chats.filter((c) => {
+        if (c.memberIds.length === 0 || c.muted) return false;
+        if (c.type === 'group' && !behavior.livingWorldAllowGroupChatter) return false;
+        if (c.type === 'dm' && !behavior.livingWorldAllowSpontaneousDm) return false;
+        if (c.id === activeId && userTypingChatIdRef.current === c.id) return false;
+        if (now - c.lastActivityAt < minQuietMs) return false;
+        // Don't pile autonomous messages on top of unanswered idle/living-world messages
+        if (!force && countTrailingIdleMessages(c.messages) >= 2) return false;
+        return true;
+      });
+
+      if (eligible.length === 0) {
+        if (force) showToast('No eligible chats for a Living World event yet.');
+        return;
+      }
+
+      // Slightly prefer background chats so it feels alive while you're elsewhere
+      const bg = eligible.filter((c) => c.id !== activeId);
+      const pool = bg.length > 0 && Math.random() < 0.72 ? bg : eligible;
+      const chosen = pool[Math.floor(Math.random() * pool.length)];
+
+      triggerReply(chosen.id, 'living_world');
+    },
+    [showToast, triggerReply],
+  );
+
+  // Autonomous Living World heartbeat scheduler
+  useEffect(() => {
+    if (!hydrated || !state.settings.behavior.livingWorldEnabled) return;
+
+    let timerId: number | null = null;
+    let cancelled = false;
+
+    const scheduleNext = () => {
+      if (cancelled) return;
+      const mins = Math.max(1, stateRef.current.settings.behavior.livingWorldIntervalMinutes || 4);
+      const baseMs = mins * 60_000;
+      // Organic random jitter between 75% and 125% of configured interval
+      const delayMs = Math.round(baseMs * (0.75 + Math.random() * 0.5));
+      timerId = window.setTimeout(() => {
+        if (cancelled) return;
+        triggerLivingWorldEvent(false);
+        scheduleNext();
+      }, delayMs);
+    };
+
+    scheduleNext();
+
+    return () => {
+      cancelled = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
+  }, [
+    hydrated,
+    state.settings.behavior.livingWorldEnabled,
+    state.settings.behavior.livingWorldIntervalMinutes,
+    triggerLivingWorldEvent,
+  ]);
+
+  // Send user message (always non-blocking so user can send multiple texts or interrupt naturally)
+  const handleSendMessage = useCallback(
+    (
+      chatId: string,
+      text: string,
+      replyToId?: string,
+      media?: { kind: 'voice' | 'photo' | 'sticker'; durationSec?: number; photoDataUrl?: string },
+    ) => {
+      unlockAudio();
+      const cur = stateRef.current;
+      const chat = cur.chats.find((c) => c.id === chatId);
+      if (!chat) return;
+      const persona =
+        cur.personas.find((p) => p.id === (chat.personaId || cur.settings.activePersonaId)) ||
+        cur.personas[0];
+
+      const msg: ChatMessage = {
+        id: createId('msg'),
+        senderId: 'user',
+        senderName: persona?.name || 'You',
+        content: text,
+        timestamp: Date.now(),
+        replyToId,
+        read: false,
+        ...(media
+          ? {
+              kind: media.kind,
+              durationSec: media.durationSec,
+              photoDataUrl: media.photoDataUrl,
+            }
+          : {}),
+      };
+
+      idleNudgeCountRef.current[chatId] = 0;
+      pendingUserMsgsRef.current[chatId] = [
+        ...(pendingUserMsgsRef.current[chatId] || []),
+        msg,
+      ];
+
+      updateChatById(chatId, (c) => ({
+        ...c,
+        messages: [...c.messages, msg],
+        lastActivityAt: msg.timestamp,
+      }));
+
+      scheduleAutoReply(chatId);
+    },
+    [scheduleAutoReply, updateChatById],
+  );
+
+  // Import SillyTavern cards (.png / .json)
+  const handleImportCards = useCallback(
+    async (files: FileList) => {
+      const imported: CharacterCard[] = [];
+      let failed = 0;
+
+      for (const file of Array.from(files)) {
+        try {
+          const card = await parseCharacterCardFile(file);
+          imported.push(card);
+        } catch (err) {
+          failed++;
+          console.error(err);
+        }
+      }
+
+      if (imported.length > 0) {
+        updateState((prev) => ({
+          ...prev,
+          characters: [...imported, ...prev.characters],
+        }));
+        showToast(
+          imported.length === 1
+            ? `Imported "${imported[0].name}"`
+            : `Imported ${imported.length} contacts`,
+        );
+      }
+      if (failed > 0) {
+        showToast(`Could not parse ${failed} file(s). Make sure they are V2/V3 .png or .json cards.`);
+      }
+    },
+    [showToast, updateState],
+  );
+
+  // Open or create a 1-on-1 DM with a character (starts clean, ignoring first_mes!)
+  const handleStartDm = useCallback(
+    (characterId: string) => {
+      const existing = stateRef.current.chats.find(
+        (c) => c.type === 'dm' && c.memberIds.length === 1 && c.memberIds[0] === characterId,
+      );
+      if (existing) {
+        setActiveTab('chats');
+        setActiveChatId(existing.id);
+        updateChatById(existing.id, (c) => ({ ...c, unreadCount: 0 }));
+        return;
+      }
+
+      const char = stateRef.current.characters.find((c) => c.id === characterId);
+      if (!char) return;
+
+      const now = Date.now();
+      const newChat: ChatSession = {
+        id: createId('chat'),
+        type: 'dm',
+        title: char.alias || char.name,
+        memberIds: [char.id],
+        chatScenario: '',
+        chatMemory: '',
+        messages: [],
+        unreadCount: 0,
+        lastActivityAt: now,
+        createdAt: now,
+      };
+
+      updateState((prev) => ({
+        ...prev,
+        chats: [newChat, ...prev.chats],
+      }));
+      setActiveTab('chats');
+      setActiveChatId(newChat.id);
+    },
+    [updateChatById, updateState],
+  );
+
+  const handleCreateGroup = useCallback(
+    (title: string, memberIds: string[], chatScenario: string) => {
+      const now = Date.now();
+      const newChat: ChatSession = {
+        id: createId('group'),
+        type: 'group',
+        title,
+        memberIds,
+        chatScenario,
+        chatMemory: '',
+        messages: [],
+        unreadCount: 0,
+        lastActivityAt: now,
+        createdAt: now,
+        groupMaxTurns: stateRef.current.settings.behavior.defaultGroupMaxTurns,
+      };
+      updateState((prev) => ({
+        ...prev,
+        chats: [newChat, ...prev.chats],
+      }));
+      setActiveTab('chats');
+      setActiveChatId(newChat.id);
+    },
+    [updateState],
+  );
+
+  const handleRegenerateMessage = useCallback(
+    (chatId: string, messageId: string) => {
+      const chat = stateRef.current.chats.find((c) => c.id === chatId);
+      if (!chat) return;
+      const idx = chat.messages.findIndex((m) => m.id === messageId);
+      if (idx === -1) return;
+      const targetMsg = chat.messages[idx];
+      if (targetMsg.senderId === 'user') return;
+
+      // Remove this message and any immediately following bubbles from the same sender
+      let endIdx = idx + 1;
+      while (
+        endIdx < chat.messages.length &&
+        chat.messages[endIdx].senderId === targetMsg.senderId
+      ) {
+        endIdx++;
+      }
+
+      const nextMessages = [
+        ...chat.messages.slice(0, idx),
+        ...chat.messages.slice(endIdx),
+      ];
+
+      updateChatById(chatId, (c) => ({ ...c, messages: nextMessages }));
+
+      window.setTimeout(() => {
+        triggerReply(chatId, 'normal', { specificCharacterId: targetMsg.senderId });
+      }, 80);
+    },
+    [triggerReply, updateChatById],
+  );
+
+  const handleUserTypingChange = useCallback((typing: boolean) => {
+    userTypingChatIdRef.current = typing ? activeChatIdRef.current : null;
+  }, []);
+
+  const activeChat = state.chats.find((c) => c.id === activeChatId) || null;
+  const totalUnread = state.chats.reduce((sum, c) => sum + c.unreadCount, 0);
+  const activePersona =
+    state.personas.find((p) => p.id === state.settings.activePersonaId) || state.personas[0];
+
+  const typingNamesByChat: Record<string, string | null> = {};
+  for (const [cid, ch] of Object.entries(typingCharByChat)) {
+    typingNamesByChat[cid] = ch ? ch.alias || ch.name : null;
+  }
+
+  const mobileInChat = activeTab === 'chats' && Boolean(activeChat);
+
+  return (
+    <div className={`app-shell ${mobileInChat ? 'mobile-in-chat' : ''}`}>
+      {/* DESKTOP LEFT RAIL (WeChat Desktop style) */}
+      <aside className="desktop-rail">
+        <div
+          style={{ marginBottom: 12, cursor: 'pointer' }}
+          title={activePersona?.name || 'Profile'}
+          onClick={() => setActiveTab('me')}
+        >
+          <Avatar src={activePersona?.avatar} name={activePersona?.name || 'You'} size={38} />
+        </div>
+
+        <button
+          className={`rail-btn ${activeTab === 'chats' ? 'active' : ''}`}
+          title="Chats"
+          onClick={() => setActiveTab('chats')}
+        >
+          <MessageCircle size={22} />
+          {totalUnread > 0 && <span className="unread-badge">{totalUnread}</span>}
+        </button>
+
+        <button
+          className={`rail-btn ${activeTab === 'contacts' ? 'active' : ''}`}
+          title="Contacts"
+          onClick={() => setActiveTab('contacts')}
+        >
+          <Users size={22} />
+        </button>
+
+        <div className="rail-spacer" />
+
+        <button
+          className={`rail-btn ${activeTab === 'me' ? 'active' : ''}`}
+          title="Settings"
+          onClick={() => setActiveTab('me')}
+        >
+          <Settings size={21} />
+        </button>
+      </aside>
+
+      {/* SIDEBAR COLUMN (Chats / Contacts) */}
+      {activeTab !== 'me' && (
+        <section className="sidebar-panel">
+          {activeTab === 'chats' ? (
+            <ChatList
+              chats={state.chats}
+              characters={state.characters}
+              activeChatId={activeChatId}
+              typingByChat={typingNamesByChat}
+              koboldOnline={koboldStatus.online}
+              doNotDisturb={Boolean(state.settings.doNotDisturb)}
+              onToggleDnd={() => {
+                const next = !state.settings.doNotDisturb;
+                updateState((prev) => ({
+                  ...prev,
+                  settings: { ...prev.settings, doNotDisturb: next },
+                }));
+                showToast(next ? 'Do Not Disturb ON' : 'Do Not Disturb OFF');
+              }}
+              onSelectChat={(id) => {
+                setActiveChatId(id);
+                updateChatById(id, (c) => ({ ...c, unreadCount: 0 }));
+              }}
+              onOpenCreateGroup={() => setCreateGroupOpen(true)}
+              onImportCards={handleImportCards}
+              onOpenNewContact={() => setEditingCharacter('new')}
+            />
+          ) : (
+            <ContactsView
+              characters={state.characters}
+              onImportCards={handleImportCards}
+              onOpenNewContact={() => setEditingCharacter('new')}
+              onEditContact={(card) => setEditingCharacter(card)}
+              onStartDm={handleStartDm}
+              onOpenCreateGroup={() => setCreateGroupOpen(true)}
+            />
+          )}
+        </section>
+      )}
+
+      {/* MAIN CONTENT PANEL */}
+      <main className={`main-panel ${activeTab !== 'me' ? 'chat-pane' : ''}`}>
+        {activeTab === 'me' ? (
+          <SettingsView
+            state={state}
+            koboldStatus={koboldStatus}
+            onTestKobold={testKobold}
+            onTriggerLivingWorld={() => {
+              triggerLivingWorldEvent(true);
+              showToast('Triggered Living World event...');
+            }}
+            onUpdateSettings={(patch: Partial<AppSettings>) =>
+              updateState((prev) => ({
+                ...prev,
+                settings: { ...prev.settings, ...patch },
+              }))
+            }
+            onSavePersonas={(personas: UserPersona[], activePersonaId?: string) =>
+              updateState((prev) => ({
+                ...prev,
+                personas,
+                settings: {
+                  ...prev.settings,
+                  activePersonaId: activePersonaId ?? prev.settings.activePersonaId,
+                },
+              }))
+            }
+            onSaveLorebook={(entries: LoreEntry[]) =>
+              updateState((prev) => ({
+                ...prev,
+                lorebook: entries,
+              }))
+            }
+            onSaveStickers={(items: StickerItem[]) =>
+              updateState((prev) => ({
+                ...prev,
+                stickers: items,
+              }))
+            }
+            onExportBackup={() => {
+              exportStateAsJsonFile(state);
+              showToast('Backup exported.');
+            }}
+            onImportBackup={async (file) => {
+              try {
+                const imported = await importStateFromJsonFile(file);
+                setState(imported);
+                setActiveChatId(null);
+                showToast('Backup imported successfully.');
+              } catch {
+                showToast('Invalid backup JSON file.');
+              }
+            }}
+          />
+        ) : activeChat ? (
+          <ChatWindow
+            chat={activeChat}
+            globalWallpaper={state.settings.wallpaper}
+            allCharacters={state.characters}
+            stickers={state.stickers}
+            onAddSticker={(item) =>
+              updateState((prev) => ({
+                ...prev,
+                stickers: [item, ...prev.stickers],
+              }))
+            }
+            personas={state.personas}
+            defaultPersonaId={state.settings.activePersonaId}
+            typingCharacter={typingCharByChat[activeChat.id] || null}
+            streamingState={streamingByChat[activeChat.id] || null}
+            isGenerating={Boolean(generatingChats[activeChat.id])}
+            isSummarizing={Boolean(summarizingChats[activeChat.id])}
+            ttsBaseUrl={state.settings.ttsUrl?.trim() || ''}
+            onNotify={(msg) => showToast(msg)}
+            onBackMobile={() => setActiveChatId(null)}
+            onSendMessage={(text, replyToId, media) =>
+              handleSendMessage(activeChat.id, text, replyToId, media)
+            }
+            onUserTypingChange={handleUserTypingChange}
+            onTriggerReply={(mode, targetMsgId) => {
+              if (mode === 'continue' && targetMsgId) {
+                const target = activeChat.messages.find((m) => m.id === targetMsgId);
+                triggerReply(activeChat.id, 'continue', {
+                  specificCharacterId: target?.senderId,
+                });
+              } else {
+                triggerReply(activeChat.id, mode || 'normal');
+              }
+            }}
+            onRegenerateMessage={(msgId) => handleRegenerateMessage(activeChat.id, msgId)}
+            onStopGeneration={() => stopGeneration(activeChat.id)}
+            onSummarizeMemory={() => summarizeChatMemory(activeChat.id, true)}
+            onEditMessage={(msgId, newContent) =>
+              updateChatById(activeChat.id, (c) => ({
+                ...c,
+                messages: c.messages.map((m) =>
+                  m.id === msgId ? { ...m, content: newContent, edited: true } : m,
+                ),
+              }))
+            }
+            onDeleteMessage={(msgId) =>
+              updateChatById(activeChat.id, (c) => ({
+                ...c,
+                messages: c.messages.filter((m) => m.id !== msgId),
+              }))
+            }
+            onTogglePinMessage={(msgId) =>
+              updateChatById(activeChat.id, (c) => ({
+                ...c,
+                messages: c.messages.map((m) =>
+                  m.id === msgId ? { ...m, pinned: !m.pinned } : m,
+                ),
+              }))
+            }
+            onToggleReaction={(msgId, emoji) => {
+              const targetMsg = activeChat.messages.find((m) => m.id === msgId);
+              const existing = targetMsg?.reactions || [];
+              const alreadyHas = existing.some((r) => r.emoji === emoji && r.byId === 'user');
+
+              updateChatById(activeChat.id, (c) => ({
+                ...c,
+                messages: c.messages.map((m) => {
+                  if (m.id !== msgId) return m;
+                  const curReactions = m.reactions || [];
+                  const next = alreadyHas
+                    ? curReactions.filter((r) => !(r.emoji === emoji && r.byId === 'user'))
+                    : [...curReactions, { emoji, byId: 'user' }];
+                  return { ...m, reactions: next };
+                }),
+              }));
+
+              // Trigger character reaction when adding a new emoji reaction
+              if (!alreadyHas && targetMsg && stateRef.current.settings.behavior.reactToEmojiEnabled) {
+                const cid = activeChat.id;
+                idleNudgeCountRef.current[cid] = 0;
+                if (emojiTimersRef.current[cid]) {
+                  window.clearTimeout(emojiTimersRef.current[cid]);
+                }
+                emojiTimersRef.current[cid] = window.setTimeout(() => {
+                  delete emojiTimersRef.current[cid];
+                  triggerReply(cid, 'emoji_reaction', {
+                    reactionContext: { emoji, targetMessage: targetMsg },
+                    specificCharacterId:
+                      targetMsg.senderId !== 'user' ? targetMsg.senderId : undefined,
+                  });
+                }, 1600);
+              }
+            }}
+            onOpenForward={(msg) => setForwardingMessage(msg)}
+            onUpdateChat={(patch) => updateChatById(activeChat.id, (c) => ({ ...c, ...patch }))}
+            onClearChat={() => updateChatById(activeChat.id, (c) => ({ ...c, messages: [] }))}
+            onDeleteChat={() => {
+              stopGeneration(activeChat.id);
+              updateState((prev) => ({
+                ...prev,
+                chats: prev.chats.filter((c) => c.id !== activeChat.id),
+              }));
+              setActiveChatId(null);
+            }}
+            onOpenCharacterEditor={(char) => setEditingCharacter(char)}
+          />
+        ) : (
+          <div className="empty-state">
+            <MessageCircle size={54} strokeWidth={1.1} opacity={0.2} />
+          </div>
+        )}
+      </main>
+
+      {/* MOBILE BOTTOM TAB BAR */}
+      <nav className="mobile-tabbar">
+        <button
+          className={`mobile-tab-btn ${activeTab === 'chats' ? 'active' : ''}`}
+          onClick={() => setActiveTab('chats')}
+        >
+          <div style={{ position: 'relative' }}>
+            <MessageCircle size={21} />
+            {totalUnread > 0 && <span className="unread-badge">{totalUnread}</span>}
+          </div>
+          <span>Chats</span>
+        </button>
+
+        <button
+          className={`mobile-tab-btn ${activeTab === 'contacts' ? 'active' : ''}`}
+          onClick={() => setActiveTab('contacts')}
+        >
+          <Users size={21} />
+          <span>Contacts</span>
+        </button>
+
+        <button
+          className={`mobile-tab-btn ${activeTab === 'me' ? 'active' : ''}`}
+          onClick={() => setActiveTab('me')}
+        >
+          <Settings size={21} />
+          <span>Me</span>
+        </button>
+      </nav>
+
+      {/* MODALS */}
+      {createGroupOpen && (
+        <CreateGroupModal
+          characters={state.characters}
+          onClose={() => setCreateGroupOpen(false)}
+          onCreate={handleCreateGroup}
+        />
+      )}
+
+      {editingCharacter && (
+        <CharacterEditorModal
+          initial={editingCharacter === 'new' ? null : editingCharacter}
+          ttsBaseUrl={state.settings.ttsUrl?.trim() || ''}
+          onClose={() => setEditingCharacter(null)}
+          onSave={(card) => {
+            updateState((prev) => {
+              const exists = prev.characters.some((c) => c.id === card.id);
+              return {
+                ...prev,
+                characters: exists
+                  ? prev.characters.map((c) => (c.id === card.id ? card : c))
+                  : [card, ...prev.characters],
+              };
+            });
+            showToast(`Saved "${card.alias || card.name}"`);
+          }}
+          onDelete={(id) => {
+            updateState((prev) => ({
+              ...prev,
+              characters: prev.characters.filter((c) => c.id !== id),
+            }));
+            showToast('Contact deleted.');
+          }}
+          onStartChat={handleStartDm}
+        />
+      )}
+
+      {forwardingMessage && activeChat && (
+        <ForwardModal
+          chats={state.chats}
+          characters={state.characters}
+          currentChatId={activeChat.id}
+          onClose={() => setForwardingMessage(null)}
+          onSelectChat={(targetChatId) => {
+            const fwd: ChatMessage = {
+              id: createId('msg'),
+              senderId: 'user',
+              senderName: activePersona?.name || 'You',
+              content: forwardingMessage.content,
+              timestamp: Date.now(),
+              forwardedFrom: forwardingMessage.senderName,
+            };
+            updateChatById(targetChatId, (c) => ({
+              ...c,
+              messages: [...c.messages, fwd],
+              lastActivityAt: fwd.timestamp,
+            }));
+            showToast('Message forwarded.');
+          }}
+        />
+      )}
+
+      {toast && (
+        <div
+          className="toast-banner"
+          style={toast.chatId ? { cursor: 'pointer', borderColor: 'var(--wechat-green)' } : undefined}
+          onClick={() => {
+            if (toast.chatId) {
+              setActiveTab('chats');
+              setActiveChatId(toast.chatId);
+              updateChatById(toast.chatId, (c) => ({ ...c, unreadCount: 0 }));
+              setToast(null);
+            }
+          }}
+        >
+          {toast.text}
+        </div>
+      )}
+    </div>
+  );
+}

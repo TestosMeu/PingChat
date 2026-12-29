@@ -1,0 +1,497 @@
+import type { SamplerPreset } from '../types';
+
+export type OpenAIContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } };
+
+export interface OpenAIMessage {
+  role: 'system' | 'user' | 'assistant';
+  content: string | OpenAIContentPart[];
+  name?: string;
+}
+
+function cleanBaseUrl(url: string): string {
+  return url.trim().replace(/\/+$/, '') || '/kobold';
+}
+
+/**
+ * Strips unpaired UTF-16 surrogates (which happen when emojis are sliced mid-pair)
+ * so Python/KoboldCpp UTF-8 encoder never throws "surrogates not allowed".
+ */
+export function sanitizeUtf8(str: string): string {
+  let out = '';
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < str.length ? str.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += str[i] + str[i + 1];
+        i++;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      // drop lone low surrogate
+    } else {
+      out += str[i];
+    }
+  }
+  return out;
+}
+
+function sanitizeMessages(messages: OpenAIMessage[]): OpenAIMessage[] {
+  return messages.map((m) => {
+    if (typeof m.content === 'string') {
+      return { ...m, content: sanitizeUtf8(m.content) };
+    }
+    return {
+      ...m,
+      content: m.content.map((part) =>
+        part.type === 'text' ? { ...part, text: sanitizeUtf8(part.text) } : part,
+      ),
+    };
+  });
+}
+
+export async function checkKoboldModel(baseUrl: string): Promise<{ online: boolean; model: string | null }> {
+  const base = cleanBaseUrl(baseUrl);
+  try {
+    const res = await fetch(`${base}/api/v1/model`, { cache: 'no-store' });
+    if (res.ok) {
+      const data = await res.json();
+      if (data?.result) {
+        return { online: true, model: String(data.result) };
+      }
+    }
+  } catch {
+    // try OpenAI /v1/models fallback
+  }
+
+  try {
+    const res = await fetch(`${base}/v1/models`, { cache: 'no-store' });
+    if (res.ok) {
+      const data = await res.json();
+      const firstId = data?.data?.[0]?.id;
+      return { online: true, model: firstId ? String(firstId) : 'Connected' };
+    }
+  } catch {
+    // offline
+  }
+
+  return { online: false, model: null };
+}
+
+export async function generateChatCompletion(params: {
+  baseUrl: string;
+  messages: OpenAIMessage[];
+  preset: SamplerPreset;
+  signal?: AbortSignal;
+}): Promise<string> {
+  const { baseUrl, messages, preset, signal } = params;
+  const base = cleanBaseUrl(baseUrl);
+
+  // KoboldCpp's OpenAI-compatible /v1/chat/completions supports standard OpenAI fields
+  // plus KoboldCpp sampler extensions (min_p, top_k, rep_pen, repetition_penalty).
+  const body: Record<string, unknown> = {
+    model: 'koboldcpp',
+    messages: sanitizeMessages(messages),
+    temperature: preset.temperature,
+    top_p: preset.top_p,
+    min_p: preset.min_p,
+    top_k: preset.top_k,
+    rep_pen: preset.rep_pen,
+    repetition_penalty: preset.rep_pen,
+    max_tokens: preset.max_tokens,
+    stream: false,
+  };
+
+  if (preset.stopSequences.length > 0) {
+    body.stop = preset.stopSequences;
+  }
+
+  const res = await fetch(`${base}/v1/chat/completions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal,
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`KoboldCpp error (${res.status}): ${errText || res.statusText}`);
+  }
+
+  const data = await res.json();
+  const content: string =
+    data?.choices?.[0]?.message?.content ??
+    data?.choices?.[0]?.text ??
+    '';
+
+  return content.trim();
+}
+
+export async function generateChatCompletionStream(params: {
+  baseUrl: string;
+  messages: OpenAIMessage[];
+  preset: SamplerPreset;
+  signal?: AbortSignal;
+  onDelta: (accumulated: string, chunk: string) => void;
+}): Promise<string> {
+  const { baseUrl, messages, preset, signal, onDelta } = params;
+  const base = cleanBaseUrl(baseUrl);
+
+  const body: Record<string, unknown> = {
+    model: 'koboldcpp',
+    messages: sanitizeMessages(messages),
+    temperature: preset.temperature,
+    top_p: preset.top_p,
+    min_p: preset.min_p,
+    top_k: preset.top_k,
+    rep_pen: preset.rep_pen,
+    repetition_penalty: preset.rep_pen,
+    max_tokens: preset.max_tokens,
+    stream: true,
+  };
+
+  if (preset.stopSequences.length > 0) {
+    body.stop = preset.stopSequences;
+  }
+
+  const res = await fetch(`${base}/v1/chat/completions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal,
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`KoboldCpp error (${res.status}): ${errText || res.statusText}`);
+  }
+
+  const contentType = res.headers.get('content-type') || '';
+  if (!res.body || !contentType.includes('text/event-stream')) {
+    const data = await res.json();
+    const full: string =
+      data?.choices?.[0]?.message?.content ??
+      data?.choices?.[0]?.text ??
+      '';
+    if (full) onDelta(full, full);
+    return full.trim();
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  let accumulated = '';
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split(/\r?\n/);
+    buffer = lines.pop() ?? '';
+
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line || !line.startsWith('data:')) continue;
+      const payload = line.slice(5).trim();
+      if (!payload || payload === '[DONE]') continue;
+
+      try {
+        const parsed = JSON.parse(payload);
+        const delta: string =
+          parsed?.choices?.[0]?.delta?.content ??
+          parsed?.choices?.[0]?.text ??
+          '';
+        if (delta) {
+          accumulated += delta;
+          onDelta(accumulated, delta);
+        }
+      } catch {
+        // Ignore partial or non-JSON SSE keepalive lines
+      }
+    }
+  }
+
+  return accumulated.trim();
+}
+
+export interface AiCreateGroupAction {
+  type: 'create_group';
+  title: string;
+  memberNames: string[];
+  initialMessage?: string;
+}
+
+export interface AiSideDmAction {
+  type: 'send_dm';
+  content: string;
+}
+
+export interface AiSendGroupAction {
+  type: 'send_group';
+  groupTitle: string;
+  content: string;
+}
+
+export interface AiReactAction {
+  type: 'react';
+  emoji: string;
+}
+
+export interface AiVoiceAction {
+  type: 'voice';
+  transcript: string;
+  durationSec: number;
+}
+
+export interface AiPhotoAction {
+  type: 'photo';
+  description: string;
+}
+
+export interface AiStatusAction {
+  type: 'status';
+  status: string;
+}
+
+export interface AiMoodAction {
+  type: 'mood';
+  mood: string;
+}
+
+export interface AiStickerAction {
+  type: 'sticker';
+  name: string;
+}
+
+export type AiParsedAction =
+  | AiCreateGroupAction
+  | AiSideDmAction
+  | AiSendGroupAction
+  | AiReactAction
+  | AiVoiceAction
+  | AiPhotoAction
+  | AiStatusAction
+  | AiMoodAction
+  | AiStickerAction;
+
+export function extractAiActions(rawText: string): {
+  cleanedText: string;
+  actions: AiParsedAction[];
+} {
+  const actions: AiParsedAction[] = [];
+  let cleaned = rawText;
+
+  // Match [[CREATE_GROUP: title | member1, member2 | optional first message]]
+  // Tolerates single or double brackets, and truncated closing brackets at end of output
+  const createGroupRegex = /\[{1,2}\s*CREATE_GROUP\s*:\s*([\s\S]*?)(?:\]{1,2}|$)/gi;
+  cleaned = cleaned.replace(createGroupRegex, (_match, inner: string) => {
+    const cleanInner = inner.replace(/\]+$/, '').trim();
+    const parts = cleanInner.split('|').map((s) => s.trim());
+    const title = parts[0] || '';
+    const memberNames = (parts[1] || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const initialMessage = parts.slice(2).join('|').trim() || undefined;
+    if (title || memberNames.length > 0) {
+      actions.push({
+        type: 'create_group',
+        title: title || 'New Group',
+        memberNames,
+        initialMessage,
+      });
+    }
+    return '';
+  });
+
+  // Match [[SEND_GROUP: Group Name | message]]
+  const sendGroupRegex = /\[{1,2}\s*SEND_GROUP\s*:\s*([\s\S]*?)(?:\]{1,2}|$)/gi;
+  cleaned = cleaned.replace(sendGroupRegex, (_match, inner: string) => {
+    const cleanInner = inner.replace(/\]+$/, '').trim();
+    const parts = cleanInner.split('|').map((s) => s.trim());
+    const groupTitle = parts[0] || '';
+    const content = parts.slice(1).join('|').trim();
+    if (groupTitle && content) {
+      actions.push({
+        type: 'send_group',
+        groupTitle,
+        content,
+      });
+    }
+    return '';
+  });
+
+  // Match [[REACT: 😂]]
+  const reactRegex = /\[{1,2}\s*REACT\s*:\s*([\s\S]*?)(?:\]{1,2}|$)/gi;
+  cleaned = cleaned.replace(reactRegex, (_match, inner: string) => {
+    const emoji = inner.replace(/\]+$/, '').trim().split(/\s+/)[0];
+    if (emoji) {
+      actions.push({ type: 'react', emoji });
+    }
+    return '';
+  });
+
+  // Match [[VOICE: spoken transcript]]
+  const voiceRegex = /\[{1,2}\s*(?:VOICE|AUDIO)\s*:\s*([\s\S]*?)(?:\]{1,2}|$)/gi;
+  cleaned = cleaned.replace(voiceRegex, (_match, inner: string) => {
+    const transcript = inner.replace(/\]+$/, '').trim();
+    if (transcript) {
+      const durationSec = Math.max(2, Math.min(59, Math.round(transcript.length / 13)));
+      actions.push({ type: 'voice', transcript, durationSec });
+    }
+    return '';
+  });
+
+  // Match [[PHOTO: description]]
+  const photoRegex = /\[{1,2}\s*(?:PHOTO|IMAGE|PIC|SELFIE)\s*:\s*([\s\S]*?)(?:\]{1,2}|$)/gi;
+  cleaned = cleaned.replace(photoRegex, (_match, inner: string) => {
+    const description = inner.replace(/\]+$/, '').trim();
+    if (description) {
+      actions.push({ type: 'photo', description });
+    }
+    return '';
+  });
+
+  // Match [[STATUS: short status]]
+  const statusRegex = /\[{1,2}\s*STATUS\s*:\s*([\s\S]*?)(?:\]{1,2}|$)/gi;
+  cleaned = cleaned.replace(statusRegex, (_match, inner: string) => {
+    const status = inner.replace(/\]+$/, '').trim().slice(0, 40);
+    if (status) {
+      actions.push({ type: 'status', status });
+    }
+    return '';
+  });
+
+  // Match [[MOOD: emotional mood]]
+  const moodRegex = /\[{1,2}\s*MOOD\s*:\s*([\s\S]*?)(?:\]{1,2}|$)/gi;
+  cleaned = cleaned.replace(moodRegex, (_match, inner: string) => {
+    const mood = inner.replace(/\]+$/, '').trim().slice(0, 28);
+    if (mood) {
+      actions.push({ type: 'mood', mood });
+    }
+    return '';
+  });
+
+  // Match [[STICKER: sticker_name]]
+  const stickerRegex = /\[{1,2}\s*STICKER\s*:\s*([\s\S]*?)(?:\]{1,2}|$)/gi;
+  cleaned = cleaned.replace(stickerRegex, (_match, inner: string) => {
+    const name = inner.replace(/\]+$/, '').trim().slice(0, 48);
+    if (name) {
+      actions.push({ type: 'sticker', name });
+    }
+    return '';
+  });
+
+  // Match [[SEND_DM: private message]] (also accepts [SEND_DM: ...], [[DM: ...]], [[PRIVATE_DM: ...]])
+  const sendDmRegex = /\[{1,2}\s*(?:SEND_DM|PRIVATE_DM|DM)\s*:\s*([\s\S]*?)(?:\]{1,2}|$)/gi;
+  cleaned = cleaned.replace(sendDmRegex, (_match, inner: string) => {
+    const content = inner.replace(/\]+$/, '').trim();
+    if (content) {
+      actions.push({
+        type: 'send_dm',
+        content,
+      });
+    }
+    return '';
+  });
+
+  return { cleanedText: cleaned.trim(), actions };
+}
+
+export function isIdleSkipResponse(rawText: string): boolean {
+  const cleaned = rawText
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .trim();
+  if (!cleaned) return true;
+  return /^\[{1,2}\s*(?:SKIP|NO_REPLY|SILENCE|NONE|WAIT)\s*\]{1,2}\.?$/i.test(cleaned);
+}
+
+export function parseNaturalMediaBubble(bubbleText: string): {
+  kind: 'text' | 'voice' | 'photo';
+  content: string;
+  durationSec?: number;
+} {
+  // Match natural LLM outputs like "[Voice Message 0:15]: ...", "[Voice note]: ...", "(Audio 0:08) ..."
+  const voiceMatch = bubbleText.match(
+    /^[\[(]\s*(?:voice\s*(?:message|note|clip|memo)?|audio\s*(?:message|note|clip)?)\s*(?:(\d+):(\d{2})|(\d+)\s*(?:s|sec|")?)?\s*[\])]\s*[:\-–—]?\s*([\s\S]+)$/i,
+  );
+  if (voiceMatch) {
+    const mins = voiceMatch[1] ? parseInt(voiceMatch[1], 10) : 0;
+    const secs = voiceMatch[2]
+      ? parseInt(voiceMatch[2], 10)
+      : voiceMatch[3]
+        ? parseInt(voiceMatch[3], 10)
+        : 0;
+    const content = voiceMatch[4].trim();
+    const parsedDur = mins * 60 + secs;
+    const durationSec =
+      parsedDur > 0 ? Math.min(180, parsedDur) : Math.max(2, Math.min(59, Math.round(content.length / 13)));
+    return { kind: 'voice', content, durationSec };
+  }
+
+  // Match natural LLM outputs like "[Photo]: ...", "[Selfie]: ...", "[Image sent]: ..."
+  const photoMatch = bubbleText.match(
+    /^[\[(]\s*(?:photo|image|picture|pic|selfie)(?:\s+sent)?\s*[\])]\s*[:\-–—]?\s*([\s\S]+)$/i,
+  );
+  if (photoMatch) {
+    return { kind: 'photo', content: photoMatch[1].trim() };
+  }
+
+  return { kind: 'text', content: bubbleText };
+}
+
+export function cleanAndSplitBubbles(
+  rawText: string,
+  characterName: string,
+  delimiter: string,
+  stripRoleplayAsterisks: boolean,
+): string[] {
+  let text = rawText.trim();
+  if (!text) return [];
+
+  // Strip reasoning blocks if a model emits <think>...</think>
+  text = text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+
+  // Split by configured delimiter first; if not present, split by double newline when short multi-line texts exist
+  const escDelim = delimiter.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  let parts: string[];
+  if (delimiter && new RegExp(escDelim).test(text)) {
+    parts = text.split(delimiter);
+  } else {
+    parts = text.split(/\n{2,}/);
+  }
+
+  const namePrefixRegex = new RegExp(
+    `^\\s*(?:\\[?${characterName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\]?\\s*[:\\-]\\s*)`,
+    'i',
+  );
+
+  const bubbles: string[] = [];
+  for (let part of parts) {
+    part = part.trim();
+    if (!part) continue;
+
+    // Remove accidental "CharName: " prefix
+    part = part.replace(namePrefixRegex, '').trim();
+
+    if (stripRoleplayAsterisks) {
+      part = part.replace(/\*[^*]+\*/g, '').replace(/\s{2,}/g, ' ').trim();
+    }
+
+    // Remove wrapping quotes if the entire bubble is quoted like "hey"
+    if (
+      (part.startsWith('"') && part.endsWith('"') && part.length > 2) ||
+      (part.startsWith('“') && part.endsWith('”') && part.length > 2)
+    ) {
+      part = part.slice(1, -1).trim();
+    }
+
+    if (part) {
+      bubbles.push(part);
+    }
+  }
+
+  return bubbles.slice(0, 6);
+}

@@ -1,0 +1,158 @@
+import { createDefaultState, DEFAULT_BEHAVIOR, DEFAULT_PRESETS, DEFAULT_PROMPTS } from '../defaults';
+import type { AppState } from '../types';
+
+const LOCAL_STORAGE_KEY = 'rp-phone-ui-state-v1';
+
+function mergeWithDefaults(parsed: Partial<AppState> | null | undefined): AppState {
+  const base = createDefaultState();
+  if (!parsed || typeof parsed !== 'object') return base;
+
+  const presets =
+    Array.isArray(parsed.settings?.presets) && parsed.settings.presets.length > 0
+      ? parsed.settings.presets.map((p) =>
+          p.contextMessages === 40 &&
+          (p.id === 'preset-iq2m-stable' || p.id === 'preset-expressive' || p.id === 'preset-crisp')
+            ? { ...p, contextMessages: 120 }
+            : p,
+        )
+      : DEFAULT_PRESETS;
+
+  const personas =
+    Array.isArray(parsed.personas) && parsed.personas.length > 0 ? parsed.personas : base.personas;
+
+  return {
+    version: 1,
+    updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
+    characters: Array.isArray(parsed.characters) ? parsed.characters : [],
+    personas,
+    chats: Array.isArray(parsed.chats) ? parsed.chats : [],
+    lorebook: Array.isArray(parsed.lorebook) ? parsed.lorebook : [],
+    stickers: Array.isArray(parsed.stickers) ? parsed.stickers : [],
+    settings: {
+      theme: parsed.settings?.theme === 'light' ? 'light' : 'dark',
+      koboldUrl: typeof parsed.settings?.koboldUrl === 'string' && parsed.settings.koboldUrl.trim()
+        ? parsed.settings.koboldUrl.trim()
+        : '/kobold',
+      activePresetId:
+        parsed.settings?.activePresetId && presets.some((p) => p.id === parsed.settings?.activePresetId)
+          ? parsed.settings.activePresetId
+          : presets[0].id,
+      activePersonaId:
+        parsed.settings?.activePersonaId && personas.some((p) => p.id === parsed.settings?.activePersonaId)
+          ? parsed.settings.activePersonaId
+          : personas[0].id,
+      presets,
+      prompts: {
+        ...DEFAULT_PROMPTS,
+        ...(parsed.settings?.prompts ?? {}),
+        // Upgrade older saved aiCreateGroupInstruction that predated [[SEND_GROUP]] support
+        aiCreateGroupInstruction:
+          parsed.settings?.prompts?.aiCreateGroupInstruction &&
+          parsed.settings.prompts.aiCreateGroupInstruction.includes('SEND_GROUP')
+            ? parsed.settings.prompts.aiCreateGroupInstruction
+            : DEFAULT_PROMPTS.aiCreateGroupInstruction,
+      },
+      behavior: {
+        ...DEFAULT_BEHAVIOR,
+        ...(parsed.settings?.behavior ?? {}),
+      },
+    },
+  };
+}
+
+function isDemoMode(): boolean {
+  if (typeof window === 'undefined') return false;
+  return new URLSearchParams(window.location.search).get('demo') === '1';
+}
+
+export async function loadAppState(): Promise<{ state: AppState; source: 'server' | 'local' | 'default' }> {
+  if (isDemoMode()) {
+    try {
+      const res = await fetch('/demo-state.json', { cache: 'no-store' });
+      if (res.ok) {
+        const json = (await res.json()) as Partial<AppState>;
+        return { state: mergeWithDefaults(json), source: 'server' };
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  try {
+    const res = await fetch('/api/state', { cache: 'no-store' });
+    if (res.status === 200) {
+      const json = (await res.json()) as Partial<AppState>;
+      const merged = mergeWithDefaults(json);
+      try {
+        localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(merged));
+      } catch {
+        // Ignore quota errors in localStorage mirror
+      }
+      return { state: merged, source: 'server' };
+    }
+  } catch {
+    // Fallback to localStorage below
+  }
+
+  try {
+    const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<AppState>;
+      return { state: mergeWithDefaults(parsed), source: 'local' };
+    }
+  } catch {
+    // Ignore parse errors
+  }
+
+  return { state: createDefaultState(), source: 'default' };
+}
+
+export async function saveAppState(state: AppState): Promise<boolean> {
+  if (isDemoMode()) return true;
+  const payload = JSON.stringify(state);
+  try {
+    localStorage.setItem(LOCAL_STORAGE_KEY, payload);
+  } catch {
+    // Ignore browser quota errors; server file is primary
+  }
+
+  try {
+    const res = await fetch('/api/state', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: payload,
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function fetchNetworkInfo(): Promise<{ port: number; urls: string[] }> {
+  try {
+    const res = await fetch('/api/network-info');
+    if (res.ok) {
+      return (await res.json()) as { port: number; urls: string[] };
+    }
+  } catch {
+    // ignore
+  }
+  return { port: 5175, urls: [] };
+}
+
+export function exportStateAsJsonFile(state: AppState): void {
+  const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  const dateStr = new Date().toISOString().slice(0, 10);
+  a.download = `wechat-rp-backup-${dateStr}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+export async function importStateFromJsonFile(file: File): Promise<AppState> {
+  const text = await file.text();
+  const parsed = JSON.parse(text) as Partial<AppState>;
+  return mergeWithDefaults(parsed);
+}

@@ -1,0 +1,223 @@
+import { useState } from 'react';
+import { Bell, BellOff, Pin, Plus, Search, Upload, UserPlus, Users } from 'lucide-react';
+import type { CharacterCard, ChatSession } from '../types';
+import { computeCharacterPresence, formatChatListTime, getMoodMeta } from '../utils/id';
+import { Avatar, GroupAvatar } from './Avatar';
+
+interface ChatListProps {
+  chats: ChatSession[];
+  characters: CharacterCard[];
+  activeChatId: string | null;
+  typingByChat: Record<string, string | null>;
+  koboldOnline: boolean;
+  doNotDisturb: boolean;
+  onToggleDnd: () => void;
+  onSelectChat: (chatId: string) => void;
+  onOpenCreateGroup: () => void;
+  onImportCards: (files: FileList) => void;
+  onOpenNewContact: () => void;
+}
+
+export function ChatList({
+  chats,
+  characters,
+  activeChatId,
+  typingByChat,
+  doNotDisturb,
+  onToggleDnd,
+  onSelectChat,
+  onOpenCreateGroup,
+  onImportCards,
+  onOpenNewContact,
+}: ChatListProps) {
+  const [query, setQuery] = useState('');
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  const getChatMeta = (chat: ChatSession) => {
+    const members = chat.memberIds
+      .map((id) => characters.find((c) => c.id === id))
+      .filter((x): x is CharacterCard => Boolean(x));
+    const title =
+      chat.type === 'dm' && members[0]
+        ? members[0].alias || members[0].name
+        : chat.title || 'Group Chat';
+    return { members, title };
+  };
+
+  const filtered = chats
+    .filter((chat) => {
+      if (!query.trim()) return true;
+      const q = query.toLowerCase();
+      const { title } = getChatMeta(chat);
+      const lastMsg = chat.messages[chat.messages.length - 1]?.content.toLowerCase() ?? '';
+      return title.toLowerCase().includes(q) || lastMsg.includes(q);
+    })
+    .sort((a, b) => {
+      if (Boolean(a.pinnedChat) !== Boolean(b.pinnedChat)) {
+        return a.pinnedChat ? -1 : 1;
+      }
+      return b.lastActivityAt - a.lastActivityAt;
+    });
+
+  return (
+    <>
+      <div className="panel-header" style={{ position: 'relative' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+          <span className="panel-title">Chats</span>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4, position: 'relative' }}>
+          <button
+            className="icon-btn"
+            title={doNotDisturb ? 'Do Not Disturb is ON (click to resume)' : 'Do Not Disturb'}
+            onClick={onToggleDnd}
+          >
+            {doNotDisturb ? (
+              <BellOff size={17} color="var(--warning)" />
+            ) : (
+              <Bell size={17} style={{ opacity: 0.65 }} />
+            )}
+          </button>
+          <button
+            className="icon-btn"
+            title="New..."
+            onClick={() => setMenuOpen((o) => !o)}
+          >
+            <Plus size={20} />
+          </button>
+          {menuOpen && (
+            <>
+              <div className="msg-menu-backdrop" onClick={() => setMenuOpen(false)} />
+              <div
+                className="msg-context-menu"
+                style={{ position: 'absolute', top: 40, right: 0, minWidth: 180 }}
+              >
+                <button
+                  className="menu-item"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onOpenCreateGroup();
+                  }}
+                >
+                  <Users size={15} /> New Group Chat
+                </button>
+                <button
+                  className="menu-item"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onOpenNewContact();
+                  }}
+                >
+                  <UserPlus size={15} /> Add Contact
+                </button>
+                <label className="menu-item" style={{ cursor: 'pointer' }}>
+                  <Upload size={15} /> Import Contact
+                  <input
+                    type="file"
+                    accept=".png,.json,image/png,application/json"
+                    multiple
+                    style={{ display: 'none' }}
+                    onChange={(e) => {
+                      if (e.target.files && e.target.files.length > 0) {
+                        onImportCards(e.target.files);
+                      }
+                      setMenuOpen(false);
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+
+      <div className="search-wrap">
+        <div className="search-box">
+          <Search size={14} />
+          <input
+            type="text"
+            placeholder="Search chats..."
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </div>
+      </div>
+
+      <div className="scroll-list">
+        {filtered.length === 0 ? (
+          <div className="empty-state" style={{ padding: '42px 20px' }}>
+            <p style={{ fontSize: 13.5 }}>No messages yet</p>
+            <p style={{ fontSize: 12 }}>Add a contact or create a group to start chatting.</p>
+          </div>
+        ) : (
+          filtered.map((chat) => {
+            const { members, title } = getChatMeta(chat);
+            const lastMsg = chat.messages[chat.messages.length - 1];
+            const typingName = typingByChat[chat.id];
+            const preview = typingName
+              ? chat.type === 'group'
+                ? `${typingName} is typing...`
+                : 'typing...'
+              : lastMsg
+                ? chat.type === 'group' && lastMsg.senderId !== 'user'
+                  ? `${lastMsg.senderName}: ${lastMsg.content}`
+                  : lastMsg.content
+                : 'Start chatting...';
+
+            return (
+              <div
+                key={chat.id}
+                className={`chat-row ${activeChatId === chat.id ? 'active' : ''} ${
+                  chat.pinnedChat ? 'pinned' : ''
+                }`}
+                onClick={() => onSelectChat(chat.id)}
+              >
+                {chat.type === 'group' ? (
+                  <GroupAvatar
+                    members={members}
+                    customAvatar={chat.avatar}
+                    title={title}
+                    size={44}
+                    badge={chat.unreadCount}
+                  />
+                ) : (
+                  <Avatar
+                    src={members[0]?.avatar}
+                    name={title}
+                    size={44}
+                    badge={chat.unreadCount}
+                    presence={computeCharacterPresence(members[0])}
+                  />
+                )}
+                <div className="chat-row-body">
+                  <div className="chat-row-top">
+                    <div className="chat-row-name">
+                      {chat.pinnedChat && <Pin size={12} color="var(--wechat-green)" />}
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{title}</span>
+                      {chat.type === 'dm' && getMoodMeta(members[0]?.mood) && (
+                        <span
+                          title={`Mood: ${getMoodMeta(members[0]?.mood)!.label}`}
+                          style={{ fontSize: 12 }}
+                        >
+                          {getMoodMeta(members[0]?.mood)!.emoji}
+                        </span>
+                      )}
+                      {chat.type === 'group' && (
+                        <span className="pill-tag">{members.length + 1}</span>
+                      )}
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                      {chat.muted && <BellOff size={12} color="var(--text-muted)" />}
+                      <span className="chat-row-time">{formatChatListTime(chat.lastActivityAt)}</span>
+                    </div>
+                  </div>
+                  <div className={`chat-row-preview ${typingName ? 'typing' : ''}`}>{preview}</div>
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+    </>
+  );
+}
