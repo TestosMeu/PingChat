@@ -827,7 +827,7 @@ export function detectCrossChatIntent(params: {
   if (
     isGroup &&
     allowAiSideDm &&
-    /\b(dm|pm|private|privately|text me|message me|in private|no privado|chama no privado|dm'd|dmed)\b/i.test(
+    /\b(dm|pm|pv|private|privately|text me|message me|in private|no privado|chama no privado|dm'd|dmed)\b/i.test(
       combined,
     )
   ) {
@@ -873,7 +873,7 @@ export function buildCrossChatActionMessages(params: {
     },
     {
       role: 'user',
-      content: `Recent group conversation involving ${userName} and ${character.name}:\n${snippet}\n\nIf ${character.name} wants or agreed to send a private DM to ${userName} right now, output ONLY:\n[[SEND_DM: the short in-character private message ${character.name} sends to ${userName}]]\nIf ${character.name} refused or did NOT want to send a private DM, output ONLY: [[NONE]]`,
+      content: `Recent group conversation involving ${userName} and ${character.name}:\n${snippet}\n\nNote: Outputting [[SEND_DM: ...]] automatically creates/opens a private DM with ${userName} even if none exists yet.\nIf ${character.name} wants or agreed to send a private DM to ${userName} right now, output ONLY:\n[[SEND_DM: the short in-character private message ${character.name} sends to ${userName}]]\nIf ${character.name} refused or did NOT want to send a private DM, output ONLY: [[NONE]]`,
     },
   ];
 }

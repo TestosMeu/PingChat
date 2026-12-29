@@ -583,7 +583,7 @@ export default function App() {
           if (activeChatIdRef.current !== targetDmId) {
             const preview =
               action.content.length > 55 ? `${action.content.slice(0, 55)}...` : action.content;
-            showToast(`${actor.alias || actor.name} (DM): ${preview}`, targetDmId);
+            notifyBackground(`${actor.alias || actor.name} (DM)`, preview, targetDmId);
           }
         }
       }
@@ -836,9 +836,13 @@ export default function App() {
 
       setTypingCharByChat((prev) => ({ ...prev, [chatId]: null }));
       const hadMoodOrStatus = actions.some((a) => a.type === 'mood' || a.type === 'status');
+      const hadCrossChatAction = actions.some(
+        (a) => a.type === 'send_dm' || a.type === 'send_group' || a.type === 'create_group',
+      );
       if (actions.length > 0) {
         executeAiActions(actions, character, chatId);
-      } else if (mode === 'normal') {
+      }
+      if (!hadCrossChatAction && mode === 'normal') {
         // Fallback Action Dispatcher for quantized models (e.g. IQ2_M) that agreed in prose
         // to send a group message or side-DM but forgot to emit the [[SEND_GROUP]] / [[SEND_DM]] tag.
         const latestChat = stateRef.current.chats.find((c) => c.id === chatId);
