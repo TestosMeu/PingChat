@@ -491,9 +491,39 @@ export function buildConversationMessages(params: {
     const typingNote = userIsTyping
       ? `\n[Live App Status: You can see "${macros.user} is typing..." on your screen right now! Do NOT act like they disappeared or ignored you. Either wait patiently in silence by replying ONLY [[SKIP]], or react naturally in-character to seeing them actively typing right now (e.g. teasing them for typing a long reply, reacting to the suspense, etc., grounded in the current topic).]`
       : `\n[Live App Status: ${macros.user} is NOT typing right now (there is no typing indicator on screen). Do NOT say you see them typing.]`;
+
+    // Check if the user recently texted in another shared chat (e.g. replying in a group while leaving this DM unread)
+    let crossChatIdleNote = '';
+    if (behavior.crossChatAwarenessEnabled) {
+      const thisLastTs = recent[recent.length - 1]?.timestamp || 0;
+      const fiveMinAgo = Date.now() - 5 * 60_000;
+      const recentSharedActivity = allChats
+        .filter((c) => c.id !== chat.id && c.memberIds.includes(character.id))
+        .map((c) => {
+          const lastUserInOther = [...c.messages]
+            .reverse()
+            .find(
+              (m) =>
+                m.senderId === 'user' &&
+                m.timestamp >= Math.max(thisLastTs - 15_000, fiveMinAgo),
+            );
+          return lastUserInOther ? { chat: c, msg: lastUserInOther } : null;
+        })
+        .filter((x): x is { chat: ChatSession; msg: ChatMessage } => Boolean(x))
+        .sort((a, b) => b.msg.timestamp - a.msg.timestamp)[0];
+
+      if (recentSharedActivity) {
+        const where =
+          recentSharedActivity.chat.type === 'group'
+            ? `the shared group chat "${recentSharedActivity.chat.title || 'Group'}"`
+            : `your private DM`;
+        crossChatIdleNote = `\n[Cross-Chat Observation: Even though ${macros.user} hasn't replied here yet, you literally just saw ${macros.user} active in ${where} (they said: "${recentSharedActivity.msg.content}"). Do NOT assume they are busy or away — take this into account naturally (e.g. playfully calling them out for texting in ${where} while leaving you on read here, or tying it into what they just said there).]`;
+      }
+    }
+
     history.push({
       role: 'user',
-      content: `${baseIdle}${typingNote}`,
+      content: `${baseIdle}${typingNote}${crossChatIdleNote}`,
     });
   } else if (mode === 'emoji_reaction') {
     history.push({
