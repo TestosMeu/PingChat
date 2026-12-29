@@ -545,6 +545,21 @@ button {
   box-shadow: 0 0 0 2px var(--wechat-green);
 }
 
+.mention-link {
+  display: inline;
+  font-size: inherit;
+  line-height: inherit;
+  font-weight: 600;
+  color: inherit;
+  padding: 0;
+  cursor: pointer;
+  opacity: 0.96;
+}
+.mention-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 .msg-quote-box {
   font-size: 12px;
   padding: 5px 8px;

@@ -62,19 +62,11 @@ function renderTextWithMentions(
           <button
             key={idx}
             type="button"
+            className="mention-link"
             title={`Open DM with ${matchedChar.alias || matchedChar.name}`}
             onClick={(e) => {
               e.stopPropagation();
               onStartDm(matchedChar.id);
-            }}
-            style={{
-              display: 'inline',
-              fontWeight: 600,
-              color: 'var(--info)',
-              textDecoration: 'underline',
-              textUnderlineOffset: 2,
-              cursor: 'pointer',
-              padding: 0,
             }}
           >
             {part}
@@ -82,10 +74,7 @@ function renderTextWithMentions(
         );
       }
       return (
-        <span
-          key={idx}
-          style={{ fontWeight: 600, opacity: 0.95, textDecoration: 'underline', textUnderlineOffset: 2 }}
-        >
+        <span key={idx} style={{ fontWeight: 600 }}>
           {part}
         </span>
       );
