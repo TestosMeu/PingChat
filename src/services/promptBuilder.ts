@@ -74,7 +74,7 @@ function buildCrossChatContext(params: {
       (c) =>
         c.id !== currentChat.id &&
         c.memberIds.includes(character.id) &&
-        c.messages.length > 0,
+        (c.messages.length > 0 || Boolean(c.chatMemory?.trim())),
     )
     .sort((a, b) => b.lastActivityAt - a.lastActivityAt)
     .slice(0, 3);
@@ -87,12 +87,27 @@ function buildCrossChatContext(params: {
       c.type === 'dm'
         ? `Your Private DM with ${userName}`
         : `Group Chat "${c.title || 'Group'}"`;
+
+    const sections: string[] = [`[${label}]`];
+
+    // Carry over consolidated long-term memory from the related chat (crucial for long group chats -> DM!)
+    if (c.chatMemory?.trim()) {
+      const memChars = Array.from(c.chatMemory.trim());
+      const memSnippet =
+        memChars.length > 650 ? `${memChars.slice(0, 650).join('')}...` : c.chatMemory.trim();
+      sections.push(`  Memory Summary:\n  ${memSnippet.replace(/\n/g, '\n  ')}`);
+    }
+
     const recent = c.messages.slice(-limit);
-    const lines = recent.map((m) => {
-      const who = m.senderId === 'user' ? userName : m.senderName;
-      return `  ${who}: ${m.content}`;
-    });
-    blocks.push(`[${label}]\n${lines.join('\n')}`);
+    if (recent.length > 0) {
+      const lines = recent.map((m) => {
+        const who = m.senderId === 'user' ? userName : m.senderName;
+        return `  ${who}: ${m.content}`;
+      });
+      sections.push(`  Recent Messages:\n${lines.join('\n')}`);
+    }
+
+    blocks.push(sections.join('\n'));
   }
 
   return blocks.join('\n\n');
