@@ -37,7 +37,7 @@ Built to feel like a real phone messaging app on both **PC and mobile over local
 
 ### Prerequisites
 - **Node.js** 18+
-- **KoboldCpp** running locally on `http://127.0.0.1:5001` (or any OpenAI-compatible `/v1/chat/completions` endpoint)
+- **KoboldCpp** running locally on `http://127.0.0.1:5001` — or any OpenAI-compatible backend (**Ollama**, **LM Studio**, **llama.cpp**, **TabbyAPI**, **OpenRouter**, etc.) configured via optional **Model Name** and **API Key** in **Me → KoboldCpp & LAN**.
 
 ### Install & Run
 ```bash

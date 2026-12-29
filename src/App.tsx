@@ -208,9 +208,12 @@ export default function App() {
     return () => window.clearTimeout(t);
   }, [state, hydrated]);
 
-  // Check KoboldCpp status on boot & when URL changes
+  // Check LLM backend status on boot & when URL/key changes
   const testKobold = useCallback(async () => {
-    const res = await checkKoboldModel(stateRef.current.settings.koboldUrl);
+    const res = await checkKoboldModel(
+      stateRef.current.settings.koboldUrl,
+      stateRef.current.settings.apiKey,
+    );
     setKoboldStatus(res);
   }, []);
 
@@ -665,6 +668,8 @@ export default function App() {
       if (useStreaming) {
         rawOutput = await generateChatCompletionStream({
           baseUrl: cur.settings.koboldUrl,
+          apiKey: cur.settings.apiKey,
+          modelName: cur.settings.modelName,
           messages: apiMessages,
           preset,
           signal,
@@ -703,6 +708,8 @@ export default function App() {
       } else {
         rawOutput = await generateChatCompletion({
           baseUrl: cur.settings.koboldUrl,
+          apiKey: cur.settings.apiKey,
+          modelName: cur.settings.modelName,
           messages: apiMessages,
           preset,
           signal,
@@ -860,6 +867,8 @@ export default function App() {
 
               const actionRaw = await generateChatCompletion({
                 baseUrl: cur.settings.koboldUrl,
+                apiKey: cur.settings.apiKey,
+                modelName: cur.settings.modelName,
                 messages: actionPrompt,
                 preset: {
                   ...preset,
@@ -944,6 +953,8 @@ export default function App() {
 
         const raw = await generateChatCompletion({
           baseUrl: cur.settings.koboldUrl,
+          apiKey: cur.settings.apiKey,
+          modelName: cur.settings.modelName,
           messages: apiMessages,
           preset: summaryPreset,
         });

@@ -51,10 +51,18 @@ function sanitizeMessages(messages: OpenAIMessage[]): OpenAIMessage[] {
   });
 }
 
-export async function checkKoboldModel(baseUrl: string): Promise<{ online: boolean; model: string | null }> {
+export async function checkKoboldModel(
+  baseUrl: string,
+  apiKey?: string,
+): Promise<{ online: boolean; model: string | null }> {
   const base = cleanBaseUrl(baseUrl);
+  const headers: Record<string, string> = {};
+  if (apiKey?.trim()) {
+    headers['Authorization'] = `Bearer ${apiKey.trim()}`;
+  }
+
   try {
-    const res = await fetch(`${base}/api/v1/model`, { cache: 'no-store' });
+    const res = await fetch(`${base}/api/v1/model`, { cache: 'no-store', headers });
     if (res.ok) {
       const data = await res.json();
       if (data?.result) {
@@ -66,7 +74,7 @@ export async function checkKoboldModel(baseUrl: string): Promise<{ online: boole
   }
 
   try {
-    const res = await fetch(`${base}/v1/models`, { cache: 'no-store' });
+    const res = await fetch(`${base}/v1/models`, { cache: 'no-store', headers });
     if (res.ok) {
       const data = await res.json();
       const firstId = data?.data?.[0]?.id;
@@ -79,44 +87,67 @@ export async function checkKoboldModel(baseUrl: string): Promise<{ online: boole
   return { online: false, model: null };
 }
 
-export async function generateChatCompletion(params: {
+function buildCompletionRequest(params: {
   baseUrl: string;
   messages: OpenAIMessage[];
   preset: SamplerPreset;
-  signal?: AbortSignal;
-}): Promise<string> {
-  const { baseUrl, messages, preset, signal } = params;
+  apiKey?: string;
+  modelName?: string;
+  stream: boolean;
+}) {
+  const { baseUrl, messages, preset, apiKey, modelName, stream } = params;
   const base = cleanBaseUrl(baseUrl);
+  const isStrictOpenAi = /api\.openai\.com/i.test(base);
 
-  // KoboldCpp's OpenAI-compatible /v1/chat/completions supports standard OpenAI fields
-  // plus KoboldCpp sampler extensions (min_p, top_k, rep_pen, repetition_penalty).
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (apiKey?.trim()) {
+    headers['Authorization'] = `Bearer ${apiKey.trim()}`;
+  }
+
   const body: Record<string, unknown> = {
-    model: 'koboldcpp',
+    model: modelName?.trim() || 'koboldcpp',
     messages: sanitizeMessages(messages),
     temperature: preset.temperature,
     top_p: preset.top_p,
-    min_p: preset.min_p,
-    top_k: preset.top_k,
-    rep_pen: preset.rep_pen,
-    repetition_penalty: preset.rep_pen,
     max_tokens: preset.max_tokens,
-    stream: false,
+    stream,
   };
+
+  if (!isStrictOpenAi) {
+    body.min_p = preset.min_p;
+    body.top_k = preset.top_k;
+    body.rep_pen = preset.rep_pen;
+    body.repetition_penalty = preset.rep_pen;
+  }
 
   if (preset.stopSequences.length > 0) {
     body.stop = preset.stopSequences;
   }
 
-  const res = await fetch(`${base}/v1/chat/completions`, {
+  const endpoint = base.endsWith('/v1') ? `${base}/chat/completions` : `${base}/v1/chat/completions`;
+  return { endpoint, headers, body };
+}
+
+export async function generateChatCompletion(params: {
+  baseUrl: string;
+  messages: OpenAIMessage[];
+  preset: SamplerPreset;
+  apiKey?: string;
+  modelName?: string;
+  signal?: AbortSignal;
+}): Promise<string> {
+  const { endpoint, headers, body } = buildCompletionRequest({ ...params, stream: false });
+
+  const res = await fetch(endpoint, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify(body),
-    signal,
+    signal: params.signal,
   });
 
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
-    throw new Error(`KoboldCpp error (${res.status}): ${errText || res.statusText}`);
+    throw new Error(`LLM API error (${res.status}): ${errText || res.statusText}`);
   }
 
   const data = await res.json();
@@ -132,39 +163,24 @@ export async function generateChatCompletionStream(params: {
   baseUrl: string;
   messages: OpenAIMessage[];
   preset: SamplerPreset;
+  apiKey?: string;
+  modelName?: string;
   signal?: AbortSignal;
   onDelta: (accumulated: string, chunk: string) => void;
 }): Promise<string> {
-  const { baseUrl, messages, preset, signal, onDelta } = params;
-  const base = cleanBaseUrl(baseUrl);
+  const { onDelta, signal } = params;
+  const { endpoint, headers, body } = buildCompletionRequest({ ...params, stream: true });
 
-  const body: Record<string, unknown> = {
-    model: 'koboldcpp',
-    messages: sanitizeMessages(messages),
-    temperature: preset.temperature,
-    top_p: preset.top_p,
-    min_p: preset.min_p,
-    top_k: preset.top_k,
-    rep_pen: preset.rep_pen,
-    repetition_penalty: preset.rep_pen,
-    max_tokens: preset.max_tokens,
-    stream: true,
-  };
-
-  if (preset.stopSequences.length > 0) {
-    body.stop = preset.stopSequences;
-  }
-
-  const res = await fetch(`${base}/v1/chat/completions`, {
+  const res = await fetch(endpoint, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify(body),
     signal,
   });
 
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
-    throw new Error(`KoboldCpp error (${res.status}): ${errText || res.statusText}`);
+    throw new Error(`LLM API error (${res.status}): ${errText || res.statusText}`);
   }
 
   const contentType = res.headers.get('content-type') || '';

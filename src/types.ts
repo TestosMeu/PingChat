@@ -223,9 +223,13 @@ export interface AppSettings {
   wallpaper?: string;
   /** Global Do Not Disturb mode (pauses Living World, background idle & notification chimes) */
   doNotDisturb?: boolean;
-  /** Base URL for KoboldCpp (default '/kobold' via Vite proxy) */
+  /** Base URL for KoboldCpp or any OpenAI-compatible API (default '/kobold' via Vite proxy) */
   koboldUrl: string;
-  /** Optional separate Kokoro TTS base URL (blank = uses koboldUrl /v1/audio/speech) */
+  /** Optional Bearer API key (leave blank for local KoboldCpp / Ollama / LM Studio) */
+  apiKey?: string;
+  /** Optional model name override (leave blank for KoboldCpp default) */
+  modelName?: string;
+  /** Optional separate Kokoro TTS base URL (blank = uses built-in Edge Neural TTS) */
   ttsUrl?: string;
   activePresetId: string;
   activePersonaId: string;

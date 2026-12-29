@@ -331,7 +331,7 @@ export function SettingsView({
           <>
             <div className="section-card">
               <div className="section-card-title">
-                <span>KoboldCpp Connection</span>
+                <span>LLM Connection (KoboldCpp / OpenAI-Compatible)</span>
                 <span className={`pill-tag ${koboldStatus.online ? 'green' : ''}`}>
                   {koboldStatus.online ? <Wifi size={12} /> : <WifiOff size={12} />}
                   {koboldStatus.online ? 'Online' : 'Offline'}
@@ -339,7 +339,7 @@ export function SettingsView({
               </div>
 
               <div className="field">
-                <label>Base API URL (uses /v1/chat/completions)</label>
+                <label>Base API URL (KoboldCpp, Ollama, LM Studio, llama.cpp, OpenRouter)</label>
                 <div style={{ display: 'flex', gap: 8 }}>
                   <input
                     type="text"
@@ -354,12 +354,45 @@ export function SettingsView({
                 <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
                   Keep <code>/kobold</code> to route through Vite proxy to{' '}
                   <code>http://127.0.0.1:5001</code> (works from both PC and mobile on LAN without
-                  CORS issues).
+                  CORS), or enter any OpenAI-compatible base URL (e.g.{' '}
+                  <code>http://localhost:11434</code>, <code>http://localhost:1234</code>,{' '}
+                  <code>https://openrouter.ai/api/v1</code>).
                 </span>
               </div>
 
+              <div className="grid-2">
+                <div className="field">
+                  <label>Model Name (optional)</label>
+                  <input
+                    type="text"
+                    value={settings.modelName || ''}
+                    onChange={(e) => onUpdateSettings({ modelName: e.target.value })}
+                    placeholder="Blank = KoboldCpp default (e.g. llama3, deepseek-chat)"
+                  />
+                </div>
+                <div className="field">
+                  <label>API Key (optional)</label>
+                  <input
+                    type="password"
+                    value={settings.apiKey || ''}
+                    onChange={(e) => onUpdateSettings({ apiKey: e.target.value })}
+                    placeholder="Leave blank for local KoboldCpp / Ollama"
+                    style={{
+                      width: '100%',
+                      background: 'var(--bg-input)',
+                      border: '1px solid var(--border-subtle)',
+                      borderRadius: 8,
+                      padding: '8px 10px',
+                      fontSize: 13.5,
+                      color: 'var(--text-primary)',
+                      outline: 'none',
+                    }}
+                  />
+                </div>
+              </div>
+
               <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginBottom: 14 }}>
-                Active model:{' '}
+                Detected model:{' '}
                 <strong style={{ color: 'var(--text-primary)' }}>
                   {koboldStatus.model || 'Not detected'}
                 </strong>
