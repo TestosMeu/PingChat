@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  BellOff,
   Camera,
   Check,
   CheckCheck,
@@ -414,6 +415,20 @@ export function ChatWindow({
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+          {chat.muted && (
+            <button
+              className="icon-btn"
+              title="Chat is muted (click to unmute)"
+              onClick={() =>
+                onUpdateChat({
+                  muted: false,
+                  unmutedRecently: true,
+                })
+              }
+            >
+              <BellOff size={17} color="var(--text-muted)" />
+            </button>
+          )}
           <button
             className="icon-btn"
             title="Chat Info"
@@ -1390,7 +1405,13 @@ export function ChatWindow({
                 </div>
                 <button
                   className={`switch ${chat.muted ? 'on' : ''}`}
-                  onClick={() => onUpdateChat({ muted: !chat.muted })}
+                  onClick={() => {
+                    if (chat.muted) {
+                      onUpdateChat({ muted: false, unmutedRecently: true });
+                    } else {
+                      onUpdateChat({ muted: true, mutedAt: Date.now(), unmutedRecently: false });
+                    }
+                  }}
                 />
               </div>
 

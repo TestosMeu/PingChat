@@ -808,6 +808,7 @@ export default function App() {
           messages: [...c.messages, msg],
           lastActivityAt: msg.timestamp,
           unreadCount: activeChatIdRef.current === chatId ? 0 : c.unreadCount + 1,
+          ...(c.unmutedRecently ? { unmutedRecently: false } : {}),
         }));
 
         // Show phone-style push notification + chime if message arrives in a background chat

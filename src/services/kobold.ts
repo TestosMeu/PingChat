@@ -339,8 +339,8 @@ export function extractAiActions(rawText: string): {
     return '';
   });
 
-  // Match [[REACT: 😂]]
-  const reactRegex = /\[{1,2}\s*REACT\s*:\s*([\s\S]*?)(?:\]{1,2}|$)/gi;
+  // Match [[REACT: 😂]] or [REACTION: ❤️]
+  const reactRegex = /\[{1,2}\s*REACT(?:ION)?\s*:\s*([\s\S]*?)(?:\]{1,2}|$)/gi;
   cleaned = cleaned.replace(reactRegex, (_match, inner: string) => {
     const emoji = inner.replace(/\]+$/, '').trim().split(/\s+/)[0];
     if (emoji) {

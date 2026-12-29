@@ -384,6 +384,15 @@ export function buildConversationMessages(params: {
     if (character.mood?.trim()) liveStateLines.push(`Your current emotional mood: ${character.mood.trim()}`);
     if (character.statusText?.trim()) liveStateLines.push(`Your current status: ${character.statusText.trim()}`);
   }
+  if (chat.muted) {
+    liveStateLines.push(
+      `Notification status: ${macros.user} currently has this chat muted (they won't get alerts from you right now).`,
+    );
+  } else if (chat.unmutedRecently) {
+    liveStateLines.push(
+      `Notification status: ${macros.user} just unmuted you after having this chat muted! You can playfully notice or tease them about muting you if it fits ${macros.char}.`,
+    );
+  }
   systemParts.push(`[Live Time & State]\n${liveStateLines.join('\n')}`);
 
   // Optional AI actions (only when enabled and not adapting first_mes)
@@ -574,6 +583,31 @@ export function buildConversationMessages(params: {
     ) {
       hints.push(
         `Reminder: To send an actual playable voice message, wrap your spoken words in [[VOICE: what you say out loud]] (keep it natural spoken dialogue without *actions*).`,
+      );
+    }
+
+    // Periodic / contextual recency nudges so quantized models actually use [[REACT]], [[MOOD]], and [[STATUS]]
+    const lastNonSystem = recent[recent.length - 1];
+    if (
+      behavior.aiEmojiReactionsEnabled &&
+      lastNonSystem &&
+      lastNonSystem.senderId === 'user' &&
+      (lastNonSystem.kind === 'photo' ||
+        lastNonSystem.kind === 'sticker' ||
+        /[\u{1F300}-\u{1FAFF}!?]|\b(lol|lmao|haha|omg|wait|wtf)\b/iu.test(lastNonSystem.content) ||
+        recent.length % 3 === 0)
+    ) {
+      hints.push(
+        `Optional: If you want to put an emoji reaction on ${macros.user}'s message, append [[REACT: emoji]] (e.g. [[REACT: 😂]] or [[REACT: ❤️]]) at the end.`,
+      );
+    }
+
+    if (
+      behavior.dynamicStatusEnabled &&
+      (!character.mood?.trim() || !character.statusText?.trim() || recent.length % 5 === 0)
+    ) {
+      hints.push(
+        `Optional: Update your live mood/status by appending [[MOOD: one_word]] and [[STATUS: 2-4 words]] at the very end if your vibe or activity changed.`,
       );
     }
 

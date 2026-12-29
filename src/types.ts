@@ -116,6 +116,10 @@ export interface ChatSession {
   messages: ChatMessage[];
   pinnedChat?: boolean;
   muted?: boolean;
+  /** Timestamp when the user muted this chat */
+  mutedAt?: number;
+  /** Set when the user recently unmuted this chat so the character can react once */
+  unmutedRecently?: boolean;
   /** Optional custom chat wallpaper (CSS background value or data URL) */
   wallpaper?: string;
   unreadCount: number;
