@@ -781,6 +781,31 @@ export function buildCrossChatActionMessages(params: {
   ];
 }
 
+export function buildMoodStatusMessages(params: {
+  character: CharacterCard;
+  persona: UserPersona;
+  recentMessages: ChatMessage[];
+}): OpenAIMessage[] {
+  const { character, persona, recentMessages } = params;
+  const userName = persona.name.trim() || 'You';
+  const snippet = recentMessages
+    .slice(-6)
+    .map((m) => `${m.senderId === 'user' ? userName : m.senderName}: ${m.content}`)
+    .join('\n');
+
+  return [
+    {
+      role: 'system',
+      content:
+        'You track a character\'s live phone status and emotional mood. Output ONLY two tags: [[MOOD: one_word]] [[STATUS: 2-4 words]]. Nothing else.',
+    },
+    {
+      role: 'user',
+      content: `Current local time: ${getCurrentTimeContext()}\nCharacter: ${character.name}\nPrevious mood: ${character.mood || 'none'}\nPrevious status: ${character.statusText || 'Online'}\n\nRecent messages:\n${snippet}\n\nOutput ONLY the updated mood (1 word like happy, teasing, flustered, affectionate, annoyed, sleepy, excited, curious, calm, shy) and short activity status (2-4 words like "Texting in bed", "At a café", "Gaming late", "Online"):\n[[MOOD: ...]] [[STATUS: ...]]`,
+    },
+  ];
+}
+
 export function buildMemorySummaryMessages(params: {
   chat: ChatSession;
   members: CharacterCard[];

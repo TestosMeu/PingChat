@@ -21,6 +21,7 @@ import {
   buildConversationMessages,
   buildCrossChatActionMessages,
   buildMemorySummaryMessages,
+  buildMoodStatusMessages,
   computeBubbleTypingDelay,
   detectCrossChatIntent,
   pickGroupSpeakerQueue,
@@ -162,6 +163,7 @@ export default function App() {
   const emojiTimersRef = useRef<Record<string, number>>({});
   const abortControllersRef = useRef<Record<string, AbortController>>({});
   const summarizingRef = useRef<Record<string, boolean>>({});
+  const moodRefreshCounterRef = useRef<Record<string, number>>({});
   const idleNudgeCountRef = useRef<Record<string, number>>({});
   const idleCheckedMsgIdRef = useRef<Record<string, string>>({});
   const pendingUserMsgsRef = useRef<Record<string, ChatMessage[]>>({});
@@ -831,6 +833,7 @@ export default function App() {
       }
 
       setTypingCharByChat((prev) => ({ ...prev, [chatId]: null }));
+      const hadMoodOrStatus = actions.some((a) => a.type === 'mood' || a.type === 'status');
       if (actions.length > 0) {
         executeAiActions(actions, character, chatId);
       } else if (mode === 'normal') {
@@ -896,6 +899,46 @@ export default function App() {
           }
         }
       }
+
+      // Dedicated lightweight mood & live status updater (runs every 3 turns or when empty)
+      if (cur.settings.behavior.dynamicStatusEnabled && !hadMoodOrStatus && mode === 'normal') {
+        const count = (moodRefreshCounterRef.current[character.id] || 0) + 1;
+        moodRefreshCounterRef.current[character.id] = count;
+        const needsInit = !character.mood?.trim() || !character.statusText?.trim();
+        if (needsInit || count % 3 === 0) {
+          const latestChat = stateRef.current.chats.find((c) => c.id === chatId);
+          if (latestChat && latestChat.messages.length >= 2) {
+            generateChatCompletion({
+              baseUrl: cur.settings.koboldUrl,
+              apiKey: cur.settings.apiKey,
+              modelName: cur.settings.modelName,
+              messages: buildMoodStatusMessages({
+                character,
+                persona,
+                recentMessages: latestChat.messages,
+              }),
+              preset: {
+                ...preset,
+                temperature: 0.25,
+                max_tokens: 45,
+                stopSequences: [],
+              },
+              signal,
+            })
+              .then((rawState) => {
+                const { actions: stateActions } = extractAiActions(rawState);
+                const onlyMoodStatus = stateActions.filter(
+                  (a) => a.type === 'mood' || a.type === 'status',
+                );
+                if (onlyMoodStatus.length > 0) {
+                  executeAiActions(onlyMoodStatus, character, chatId);
+                }
+              })
+              .catch(() => {});
+          }
+        }
+      }
+
       return lastDelivered;
     },
     [executeAiActions, showToast, updateChatById],
