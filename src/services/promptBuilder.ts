@@ -408,6 +408,36 @@ export function buildConversationMessages(params: {
       `Notification status: ${macros.user} just unmuted you after having this chat muted! You can playfully notice or tease them about muting you if it fits ${macros.char}.`,
     );
   }
+
+  // If this is a group chat and the user is chatting here while leaving THIS character's private DM unanswered
+  if (isGroup && behavior.crossChatAwarenessEnabled) {
+    const privateDm = allChats.find(
+      (c) => c.type === 'dm' && c.memberIds.length === 1 && c.memberIds[0] === character.id,
+    );
+    const lastDmMsg = privateDm?.messages.filter((m) => m.senderId !== 'system').slice(-1)[0];
+    const recentUserInGroup = chat.messages
+      .filter((m) => m.senderId === 'user')
+      .slice(-1)[0];
+
+    if (
+      lastDmMsg &&
+      lastDmMsg.senderId === character.id &&
+      recentUserInGroup &&
+      recentUserInGroup.timestamp > lastDmMsg.timestamp
+    ) {
+      const dmAgeSec = (Date.now() - lastDmMsg.timestamp) / 1000;
+      if (dmAgeSec >= 20 && dmAgeSec <= 6 * 3600) {
+        const snippet =
+          Array.from(lastDmMsg.content).length > 80
+            ? `${Array.from(lastDmMsg.content).slice(0, 80).join('')}...`
+            : lastDmMsg.content;
+        liveStateLines.push(
+          `Unanswered private DM: You texted ${macros.user} privately ${formatDurationHuman(dmAgeSec)} ago ("${snippet}") and they still haven't replied to your DM — yet they are texting here in this group! If it fits ${macros.char}'s personality, you may playfully call them out or tease them about leaving your DM on read.`,
+        );
+      }
+    }
+  }
+
   systemParts.push(`[Live Time & State]\n${liveStateLines.join('\n')}`);
 
   // Optional AI actions (only when enabled and not adapting first_mes)
