@@ -192,6 +192,7 @@ export const DEFAULT_BEHAVIOR: BehaviorSettings = {
   idleBackgroundChats: true,
   idleReactionSeconds: 45,
   idleMaxNudges: 2,
+  autonomousWindowHours: 2,
   reactToEmojiEnabled: true,
   crossChatAwarenessEnabled: true,
   crossChatMaxMessages: 6,

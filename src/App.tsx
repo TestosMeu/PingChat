@@ -51,11 +51,14 @@ import {
   unlockAudio,
 } from './utils/sound';
 
-function countTrailingIdleMessages(messages: ChatMessage[]): number {
+function countTrailingIdleMessages(messages: ChatMessage[], windowHours = 2): number {
+  const cutoff = Date.now() - Math.max(0.5, windowHours) * 3_600_000;
   let count = 0;
   for (let i = messages.length - 1; i >= 0; i--) {
     if (messages[i].isIdleNudge) {
-      count++;
+      if (messages[i].timestamp >= cutoff) {
+        count++;
+      }
     } else {
       break;
     }
@@ -735,10 +738,13 @@ export default function App() {
         cur.settings.prompts.stripRoleplayAsterisks,
       );
 
-      // Strictly cap idle / sleep mode to at most 2 messages total until user replies
+      // Strictly cap idle / sleep mode to at most 2 messages per autonomous window
       if (mode === 'idle_reaction') {
         const latestChat = stateRef.current.chats.find((c) => c.id === chatId);
-        const alreadySentIdle = latestChat ? countTrailingIdleMessages(latestChat.messages) : 0;
+        const winHrs = cur.settings.behavior.autonomousWindowHours ?? 2;
+        const alreadySentIdle = latestChat
+          ? countTrailingIdleMessages(latestChat.messages, winHrs)
+          : 0;
         const cap = Math.min(2, Math.max(1, cur.settings.behavior.idleMaxNudges));
         const remaining = Math.max(0, cap - alreadySentIdle);
         bubbles = bubbles.slice(0, remaining);
@@ -1188,9 +1194,9 @@ export default function App() {
         if (idleCheckedMsgIdRef.current[chat.id] === lastMsg.id) continue;
 
         const maxIdleCap = Math.min(2, Math.max(1, behavior.idleMaxNudges));
-        const trailingIdleCount = countTrailingIdleMessages(chat.messages);
-        const memNudges = idleNudgeCountRef.current[chat.id] || 0;
-        if (trailingIdleCount >= maxIdleCap || memNudges >= maxIdleCap) continue;
+        const winHrs = behavior.autonomousWindowHours ?? 2;
+        const trailingIdleCount = countTrailingIdleMessages(chat.messages, winHrs);
+        if (trailingIdleCount >= maxIdleCap || idleNudgeCountRef.current[chat.id] === 99) continue;
 
         const elapsedSec = (now - lastMsg.timestamp) / 1000;
         const effectiveThresholdSec = computeEffectiveIdleSeconds(
@@ -1246,8 +1252,9 @@ export default function App() {
         if (c.type === 'dm' && !behavior.livingWorldAllowSpontaneousDm) return false;
         if (c.id === activeId && userTypingChatIdRef.current === c.id) return false;
         if (now - c.lastActivityAt < minQuietMs) return false;
-        // Don't pile autonomous messages on top of unanswered idle/living-world messages
-        if (!force && countTrailingIdleMessages(c.messages) >= 2) return false;
+        // Allow at most 2 autonomous messages per configured window (e.g. 2 per 2 hours)
+        const winHrs = behavior.autonomousWindowHours ?? 2;
+        if (!force && countTrailingIdleMessages(c.messages, winHrs) >= 2) return false;
         return true;
       });
 

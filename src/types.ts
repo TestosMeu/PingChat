@@ -199,6 +199,8 @@ export interface BehaviorSettings {
   idleReactionSeconds: number;
   /** Max consecutive idle nudges before waiting for user */
   idleMaxNudges: number;
+  /** Time window in hours for the autonomous 2-message cap (allows fresh check-ins later in the day) */
+  autonomousWindowHours: number;
   /** Allow characters to react when you add an emoji reaction to a message */
   reactToEmojiEnabled: boolean;
   /** Share recent context between a character's DM and Groups they belong to */

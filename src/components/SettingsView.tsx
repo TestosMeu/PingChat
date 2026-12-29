@@ -1237,6 +1237,27 @@ export function SettingsView({
                 />
               </div>
               <div className="field">
+                <label>Autonomous Cap Window (hours)</label>
+                <input
+                  type="number"
+                  step="0.5"
+                  min="0.5"
+                  max="24"
+                  value={settings.behavior.autonomousWindowHours ?? 2}
+                  onChange={(e) =>
+                    onUpdateSettings({
+                      behavior: {
+                        ...settings.behavior,
+                        autonomousWindowHours: Math.max(
+                          0.5,
+                          parseFloat(e.target.value) || 2,
+                        ),
+                      },
+                    })
+                  }
+                />
+              </div>
+              <div className="field">
                 <label>Cross-Chat Messages per Related Chat</label>
                 <input
                   type="number"
