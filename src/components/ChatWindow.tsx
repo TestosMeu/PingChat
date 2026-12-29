@@ -34,8 +34,12 @@ import { Avatar, GroupAvatar } from './Avatar';
 
 const QUICK_EMOJIS = ['😂', '❤️', '👍', '😮', '😢', '🔥'];
 
-function renderTextWithMentions(text: string) {
-  // Parse **bold**, *bold* (WhatsApp style), and @mentions cleanly
+function renderTextWithMentions(
+  text: string,
+  allCharacters: CharacterCard[],
+  onStartDm: (characterId: string) => void,
+) {
+  // Parse **bold**, *bold* (WhatsApp style), and clickable @mentions
   const tokenRegex = /(\*\*[^*]+\*\*|\*[^*\n]+\*|@[\w\u00C0-\u024F]+)/g;
   const parts = text.split(tokenRegex);
   return parts.map((part, idx) => {
@@ -46,6 +50,37 @@ function renderTextWithMentions(text: string) {
       return <strong key={idx}>{part.slice(1, -1)}</strong>;
     }
     if (part.startsWith('@') && part.length > 1) {
+      const targetName = part.slice(1).toLowerCase();
+      const matchedChar = allCharacters.find(
+        (c) =>
+          c.name.toLowerCase() === targetName ||
+          c.name.toLowerCase().split(/\s+/)[0] === targetName ||
+          (c.alias && c.alias.toLowerCase().replace(/[^\w\u00C0-\u024F]+/g, '') === targetName),
+      );
+      if (matchedChar) {
+        return (
+          <button
+            key={idx}
+            type="button"
+            title={`Open DM with ${matchedChar.alias || matchedChar.name}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onStartDm(matchedChar.id);
+            }}
+            style={{
+              display: 'inline',
+              fontWeight: 600,
+              color: 'var(--info)',
+              textDecoration: 'underline',
+              textUnderlineOffset: 2,
+              cursor: 'pointer',
+              padding: 0,
+            }}
+          >
+            {part}
+          </button>
+        );
+      }
       return (
         <span
           key={idx}
@@ -117,6 +152,7 @@ interface ChatWindowProps {
   onClearChat: () => void;
   onDeleteChat: () => void;
   onOpenCharacterEditor: (char: CharacterCard) => void;
+  onStartDm: (characterId: string) => void;
 }
 
 export function ChatWindow({
@@ -149,6 +185,7 @@ export function ChatWindow({
   onClearChat,
   onDeleteChat,
   onOpenCharacterEditor,
+  onStartDm,
 }: ChatWindowProps) {
   const [draft, setDraft] = useState('');
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
@@ -913,7 +950,7 @@ export function ChatWindow({
                                 onClick={() => setLightboxUrl(msg.photoDataUrl || null)}
                               />
                             ) : (
-                              renderTextWithMentions(msg.content)
+                              renderTextWithMentions(msg.content, allCharacters, onStartDm)
                             )}
                           </div>
 

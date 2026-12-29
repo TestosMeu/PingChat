@@ -1790,6 +1790,7 @@ export default function App() {
               setActiveChatId(null);
             }}
             onOpenCharacterEditor={(char) => setEditingCharacter(char)}
+            onStartDm={handleStartDm}
           />
         ) : (
           <div className="empty-state">
