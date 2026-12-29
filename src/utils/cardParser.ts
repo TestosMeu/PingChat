@@ -124,8 +124,8 @@ function normalizeRawCard(raw: any, avatar?: string): CharacterCard {
   return {
     id: createId('char'),
     name,
-    alias: '',
-    avatar,
+    alias: typeof src?.alias === 'string' ? src.alias : '',
+    avatar: avatar || (typeof src?.avatar === 'string' ? src.avatar : undefined),
     description: typeof src?.description === 'string' ? src.description : '',
     personality: typeof src?.personality === 'string' ? src.personality : '',
     scenario: typeof src?.scenario === 'string' ? src.scenario : '',

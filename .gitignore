@@ -1,6 +1,7 @@
 node_modules/
 dist/
 data/
+demo-cards/
 public/demo-state.json
 .env
 .env.local
