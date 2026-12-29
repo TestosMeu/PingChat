@@ -637,6 +637,7 @@ button {
 }
 
 .reaction-pill {
+  position: relative;
   font-size: 12px;
   padding: 2px 7px;
   border-radius: 99px;
@@ -649,6 +650,23 @@ button {
 }
 .reaction-pill:hover {
   border-color: var(--wechat-green);
+}
+.reaction-pill[data-reactors]:hover::after {
+  content: attr(data-reactors);
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-menu);
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 50;
 }
 
 /* Floating Message Context Menu */

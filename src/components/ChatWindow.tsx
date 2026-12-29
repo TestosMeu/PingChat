@@ -672,11 +672,22 @@ export function ChatWindow({
               ? chat.messages.find((m) => m.id === msg.replyToId)
               : undefined;
 
-            // Group reactions by emoji
-            const reactionCounts = (msg.reactions || []).reduce<Record<string, number>>((acc, r) => {
-              acc[r.emoji] = (acc[r.emoji] || 0) + 1;
-              return acc;
-            }, {});
+            // Group reactions by emoji with reactor display names
+            const reactionReactors = (msg.reactions || []).reduce<Record<string, string[]>>(
+              (acc, r) => {
+                const who =
+                  r.byId === 'user'
+                    ? activePersona?.name || 'You'
+                    : (() => {
+                        const ch = allCharacters.find((c) => c.id === r.byId);
+                        return ch ? ch.alias || ch.name : r.byId;
+                      })();
+                if (!acc[r.emoji]) acc[r.emoji] = [];
+                if (!acc[r.emoji].includes(who)) acc[r.emoji].push(who);
+                return acc;
+              },
+              {},
+            );
 
             return (
               <div key={msg.id} id={`msg-${msg.id}`} style={{ display: 'flex', flexDirection: 'column' }}>
@@ -974,18 +985,23 @@ export function ChatWindow({
                     </div>
 
                     {/* Reactions */}
-                    {Object.keys(reactionCounts).length > 0 && (
+                    {Object.keys(reactionReactors).length > 0 && (
                       <div className="msg-reactions">
-                        {Object.entries(reactionCounts).map(([emoji, count]) => (
-                          <button
-                            key={emoji}
-                            className="reaction-pill"
-                            onClick={() => onToggleReaction(msg.id, emoji)}
-                          >
-                            <span>{emoji}</span>
-                            {count > 1 && <span>{count}</span>}
-                          </button>
-                        ))}
+                        {Object.entries(reactionReactors).map(([emoji, names]) => {
+                          const label = names.join(', ');
+                          return (
+                            <button
+                              key={emoji}
+                              className="reaction-pill"
+                              data-reactors={label}
+                              title={label}
+                              onClick={() => onToggleReaction(msg.id, emoji)}
+                            >
+                              <span>{emoji}</span>
+                              {names.length > 1 && <span>{names.length}</span>}
+                            </button>
+                          );
+                        })}
                       </div>
                     )}
 
