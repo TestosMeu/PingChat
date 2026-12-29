@@ -8,6 +8,7 @@ interface ChatListProps {
   chats: ChatSession[];
   characters: CharacterCard[];
   activeChatId: string | null;
+  activeUserName: string;
   typingByChat: Record<string, string | null>;
   koboldOnline: boolean;
   doNotDisturb: boolean;
@@ -22,6 +23,7 @@ export function ChatList({
   chats,
   characters,
   activeChatId,
+  activeUserName,
   typingByChat,
   doNotDisturb,
   onToggleDnd,
@@ -154,6 +156,19 @@ export function ChatList({
             const { members, title } = getChatMeta(chat);
             const lastMsg = chat.messages[chat.messages.length - 1];
             const typingName = typingByChat[chat.id];
+            const unreadSlice =
+              chat.unreadCount > 0 ? chat.messages.slice(-chat.unreadCount) : [];
+            const userMentioned =
+              chat.type === 'group' &&
+              unreadSlice.some((m) => {
+                if (m.senderId === 'user') return false;
+                const txt = m.content.toLowerCase();
+                return (
+                  /(?:^|\s)@all\b/i.test(m.content) ||
+                  (activeUserName && txt.includes(`@${activeUserName.toLowerCase()}`))
+                );
+              });
+
             const preview = typingName
               ? chat.type === 'group'
                 ? `${typingName} is typing...`
@@ -211,7 +226,14 @@ export function ChatList({
                       <span className="chat-row-time">{formatChatListTime(chat.lastActivityAt)}</span>
                     </div>
                   </div>
-                  <div className={`chat-row-preview ${typingName ? 'typing' : ''}`}>{preview}</div>
+                  <div className={`chat-row-preview ${typingName ? 'typing' : ''}`}>
+                    {userMentioned && !typingName && (
+                      <span style={{ color: 'var(--danger)', fontWeight: 600, marginRight: 5 }}>
+                        [You were mentioned]
+                      </span>
+                    )}
+                    {preview}
+                  </div>
                 </div>
               </div>
             );

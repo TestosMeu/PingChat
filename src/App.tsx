@@ -1597,6 +1597,7 @@ export default function App() {
               chats={state.chats}
               characters={state.characters}
               activeChatId={activeChatId}
+              activeUserName={activePersona?.name || 'You'}
               typingByChat={typingNamesByChat}
               koboldOnline={koboldStatus.online}
               doNotDisturb={Boolean(state.settings.doNotDisturb)}

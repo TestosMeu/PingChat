@@ -156,6 +156,7 @@ export function ChatWindow({
   const [editingGroupTitle, setEditingGroupTitle] = useState(false);
   const [groupTitleDraft, setGroupTitleDraft] = useState('');
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
+  const [mentionIndex, setMentionIndex] = useState(0);
   const [pinnedIndex, setPinnedIndex] = useState(0);
   const [expandedVoiceIds, setExpandedVoiceIds] = useState<Record<string, boolean>>({});
   const [playingVoiceId, setPlayingVoiceId] = useState<string | null>(null);
@@ -250,15 +251,20 @@ export function ChatWindow({
     if (chat.type === 'group') {
       const match = val.match(/@([^\s@]*)$/);
       setMentionQuery(match ? match[1].toLowerCase() : null);
+      setMentionIndex(0);
     } else {
       setMentionQuery(null);
     }
   };
 
-  const insertMention = (char: CharacterCard) => {
-    const replaced = draft.replace(/@([^\s@]*)$/, `@${char.name} `);
+  const insertMentionName = (targetName: string) => {
+    const replaced =
+      mentionQuery !== null
+        ? draft.replace(/@([^\s@]*)$/, `@${targetName} `)
+        : `${draft}${draft && !draft.endsWith(' ') ? ' ' : ''}@${targetName} `;
     setDraft(replaced);
     setMentionQuery(null);
+    setMentionIndex(0);
     inputRef.current?.focus();
   };
 
@@ -311,13 +317,25 @@ export function ChatWindow({
     }
   };
 
-  const mentionCandidates =
+  const mentionOptions: { id: string; name: string; label: string; avatar?: string }[] =
     mentionQuery !== null
-      ? members.filter(
-          (m) =>
-            m.name.toLowerCase().includes(mentionQuery) ||
-            (m.alias || '').toLowerCase().includes(mentionQuery),
-        )
+      ? [
+          ...(members.length > 1 && 'all'.includes(mentionQuery)
+            ? [{ id: '__all__', name: 'All', label: 'All (Notify everyone)' }]
+            : []),
+          ...members
+            .filter(
+              (m) =>
+                m.name.toLowerCase().includes(mentionQuery) ||
+                (m.alias || '').toLowerCase().includes(mentionQuery),
+            )
+            .map((m) => ({
+              id: m.id,
+              name: m.name,
+              label: m.alias || m.name,
+              avatar: m.avatar,
+            })),
+        ]
       : [];
 
   const dmMood = dmChar ? getMoodMeta(dmChar.mood) : null;
@@ -631,7 +649,21 @@ export function ChatWindow({
                 <div className={`msg-row ${isUser ? 'user' : 'peer'}`}>
                   <div
                     style={{ cursor: senderChar ? 'pointer' : 'default' }}
-                    onClick={() => senderChar && onOpenCharacterEditor(senderChar)}
+                    title={
+                      senderChar
+                        ? chat.type === 'group'
+                          ? `Click to @mention ${senderChar.alias || senderChar.name}`
+                          : `View ${senderChar.alias || senderChar.name}`
+                        : undefined
+                    }
+                    onClick={() => {
+                      if (!senderChar) return;
+                      if (chat.type === 'group') {
+                        insertMentionName(senderChar.name);
+                      } else {
+                        onOpenCharacterEditor(senderChar);
+                      }
+                    }}
                   >
                     {isUser ? (
                       <Avatar src={activePersona?.avatar} name={activePersona?.name || 'You'} size={38} />
@@ -997,17 +1029,32 @@ export function ChatWindow({
 
       {/* COMPOSER */}
       <div className="composer-wrap">
-        {mentionCandidates.length > 0 && (
+        {mentionOptions.length > 0 && (
           <div className="mention-popup">
-            {mentionCandidates.map((m) => (
+            {mentionOptions.map((opt, idx) => (
               <button
-                key={m.id}
+                key={opt.id}
                 type="button"
                 className="mention-item"
-                onClick={() => insertMention(m)}
+                style={
+                  idx === mentionIndex
+                    ? { background: 'var(--bg-hover)', color: 'var(--wechat-green)' }
+                    : undefined
+                }
+                onMouseEnter={() => setMentionIndex(idx)}
+                onClick={() => insertMentionName(opt.name)}
               >
-                <Avatar src={m.avatar} name={m.alias || m.name} size={26} />
-                <span>{m.alias || m.name}</span>
+                {opt.id === '__all__' ? (
+                  <div
+                    className="avatar-box"
+                    style={{ width: 26, height: 26, fontSize: 11, background: 'var(--wechat-green)' }}
+                  >
+                    @
+                  </div>
+                ) : (
+                  <Avatar src={opt.avatar} name={opt.label} size={26} />
+                )}
+                <span>{opt.label}</span>
               </button>
             ))}
           </div>
@@ -1227,6 +1274,49 @@ export function ChatWindow({
               }
             }}
             onKeyDown={(e) => {
+              // Keyboard navigation inside @mention popup (WeChat style)
+              if (mentionOptions.length > 0) {
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setMentionIndex((i) => (i + 1) % mentionOptions.length);
+                  return;
+                }
+                if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setMentionIndex((i) => (i - 1 + mentionOptions.length) % mentionOptions.length);
+                  return;
+                }
+                if (e.key === 'Enter' || e.key === 'Tab') {
+                  e.preventDefault();
+                  const chosen = mentionOptions[mentionIndex] || mentionOptions[0];
+                  if (chosen) insertMentionName(chosen.name);
+                  return;
+                }
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setMentionQuery(null);
+                  return;
+                }
+              }
+
+              // Atomic Backspace on "@Name " (WeChat style)
+              if (e.key === 'Backspace' && chat.type === 'group') {
+                const cursor = e.currentTarget.selectionStart;
+                if (cursor === draft.length && cursor === e.currentTarget.selectionEnd) {
+                  const atomicMatch = draft.match(/(?:^|\s)(@[^\s@]+ )$/);
+                  if (atomicMatch) {
+                    const token = atomicMatch[1];
+                    const knownNames = ['all', ...members.map((m) => m.name.toLowerCase())];
+                    const tokenName = token.slice(1).trim().toLowerCase();
+                    if (knownNames.includes(tokenName)) {
+                      e.preventDefault();
+                      setDraft(draft.slice(0, draft.length - token.length));
+                      return;
+                    }
+                  }
+                }
+              }
+
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
                 handleSend();

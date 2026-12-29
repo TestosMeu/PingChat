@@ -653,6 +653,14 @@ export function pickGroupSpeakerQueue(params: {
   const mentioned: CharacterCard[] = [];
   if (lastMessage) {
     const lower = lastMessage.content.toLowerCase();
+    // @All mentions every member in the group
+    if (/(?:^|\s)@all\b/i.test(lastMessage.content)) {
+      for (const m of members) {
+        if (m.id !== lastMessage.senderId) {
+          mentioned.push(m);
+        }
+      }
+    }
     for (const m of members) {
       const nameLower = m.name.toLowerCase();
       const aliasLower = (m.alias || '').toLowerCase();
@@ -661,7 +669,7 @@ export function pickGroupSpeakerQueue(params: {
         (aliasLower && lower.includes(`@${aliasLower}`)) ||
         new RegExp(`\\b${nameLower.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(lastMessage.content)
       ) {
-        if (m.id !== lastMessage.senderId) {
+        if (m.id !== lastMessage.senderId && !mentioned.some((x) => x.id === m.id)) {
           mentioned.push(m);
         }
       }
