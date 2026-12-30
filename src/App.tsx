@@ -1005,14 +1005,21 @@ export default function App() {
         } else if (action.type === 'dm_char' && cur.settings.behavior.allowAiCreateGroup) {
           const sessionChars = getSessionCharacters(cur);
           const q = action.targetName.trim().toLowerCase();
-          const targetChar = sessionChars.find(
-            (c) =>
-              c.id !== actor.id &&
-              (c.name.toLowerCase() === q ||
-                (c.alias && c.alias.toLowerCase() === q) ||
-                c.name.toLowerCase().includes(q) ||
-                (c.alias && c.alias.toLowerCase().includes(q))),
-          );
+          const qFirst = q.split(/[\s(]+/)[0] || q;
+          const targetChar = sessionChars.find((c) => {
+            if (c.id === actor.id) return false;
+            const n = c.name.trim().toLowerCase();
+            const a = (c.alias || '').trim().toLowerCase();
+            const nFirst = n.split(/\s+/)[0] || n;
+            return (
+              n === q ||
+              (a.length > 0 && a === q) ||
+              n.includes(q) ||
+              q.includes(n) ||
+              (a.length > 0 && (a.includes(q) || q.includes(a))) ||
+              (qFirst.length >= 3 && (nFirst.startsWith(qFirst) || qFirst.startsWith(nFirst)))
+            );
+          });
           if (targetChar) {
             const pairSorted = [actor.id, targetChar.id].sort();
             const existingCharDm = stateRef.current.chats.find(
@@ -1532,8 +1539,9 @@ export default function App() {
                   return `"${g.title}" (${mNames})`;
                 })
                 .join('; ');
-              const availableContactsText = cur.characters
-                .map((c) => (c.alias ? `${c.name} (${c.alias})` : c.name))
+              const availableContactsText = getSessionCharacters(cur)
+                .filter((c) => c.id !== character.id)
+                .map((c) => c.name)
                 .join(', ');
 
               const actionPrompt = buildCrossChatActionMessages({
