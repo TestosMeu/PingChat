@@ -552,6 +552,138 @@ export default function App() {
               );
             }
           }
+        } else if (action.type === 'add_member' && cur.settings.behavior.allowAiCreateGroup) {
+          const actorGroups = stateRef.current.chats.filter(
+            (c) => c.type === 'group' && c.memberIds.includes(actor.id),
+          );
+          let targetGroup: ChatSession | undefined;
+          if (action.groupTitle) {
+            const q = action.groupTitle.trim().toLowerCase();
+            targetGroup = actorGroups.find(
+              (c) =>
+                c.title.trim().toLowerCase() === q ||
+                c.title.trim().toLowerCase().includes(q) ||
+                q.includes(c.title.trim().toLowerCase()),
+            );
+          }
+          if (!targetGroup) {
+            const sourceChat = stateRef.current.chats.find((c) => c.id === sourceChatId);
+            if (sourceChat?.type === 'group') {
+              targetGroup = sourceChat;
+            } else if (actorGroups.length === 1) {
+              targetGroup = actorGroups[0];
+            }
+          }
+          if (targetGroup) {
+            const toAdd: CharacterCard[] = [];
+            for (const rawName of action.memberNames) {
+              const q = rawName.trim().toLowerCase();
+              const found = cur.characters.find(
+                (c) =>
+                  c.name.toLowerCase() === q ||
+                  (c.alias && c.alias.toLowerCase() === q) ||
+                  c.name.toLowerCase().includes(q) ||
+                  (c.alias && c.alias.toLowerCase().includes(q)),
+              );
+              if (
+                found &&
+                !targetGroup.memberIds.includes(found.id) &&
+                !toAdd.some((x) => x.id === found.id)
+              ) {
+                toAdd.push(found);
+              }
+            }
+            if (toAdd.length > 0) {
+              const now = Date.now();
+              const addedNames = toAdd.map((c) => c.alias || c.name).join(', ');
+              const sysMsg: ChatMessage = {
+                id: createId('msg'),
+                senderId: 'system',
+                senderName: 'System',
+                content: `${actor.alias || actor.name} added ${addedNames} to the group`,
+                timestamp: now,
+              };
+              const tgId = targetGroup.id;
+              updateChatById(tgId, (c) => ({
+                ...c,
+                memberIds: [...c.memberIds, ...toAdd.map((x) => x.id)],
+                messages: [...c.messages, sysMsg],
+                lastActivityAt: now,
+                unreadCount: activeChatIdRef.current === tgId ? 0 : c.unreadCount + 1,
+              }));
+              showToast(
+                `${actor.alias || actor.name} added ${addedNames} to "${targetGroup.title}"`,
+                tgId,
+              );
+            }
+          }
+        } else if (action.type === 'remove_member' && cur.settings.behavior.allowAiCreateGroup) {
+          const actorGroups = stateRef.current.chats.filter(
+            (c) => c.type === 'group' && c.memberIds.includes(actor.id),
+          );
+          let targetGroup: ChatSession | undefined;
+          if (action.groupTitle) {
+            const q = action.groupTitle.trim().toLowerCase();
+            targetGroup = actorGroups.find(
+              (c) =>
+                c.title.trim().toLowerCase() === q ||
+                c.title.trim().toLowerCase().includes(q) ||
+                q.includes(c.title.trim().toLowerCase()),
+            );
+          }
+          if (!targetGroup) {
+            const sourceChat = stateRef.current.chats.find((c) => c.id === sourceChatId);
+            if (sourceChat?.type === 'group') {
+              targetGroup = sourceChat;
+            } else if (actorGroups.length === 1) {
+              targetGroup = actorGroups[0];
+            }
+          }
+          if (targetGroup) {
+            const toRemove: CharacterCard[] = [];
+            for (const rawName of action.memberNames) {
+              const q = rawName.trim().toLowerCase();
+              const found = cur.characters.find(
+                (c) =>
+                  c.name.toLowerCase() === q ||
+                  (c.alias && c.alias.toLowerCase() === q) ||
+                  c.name.toLowerCase().includes(q) ||
+                  (c.alias && c.alias.toLowerCase().includes(q)),
+              );
+              if (
+                found &&
+                targetGroup.memberIds.includes(found.id) &&
+                !toRemove.some((x) => x.id === found.id)
+              ) {
+                toRemove.push(found);
+              }
+            }
+            const remainingIds = targetGroup.memberIds.filter(
+              (id) => !toRemove.some((r) => r.id === id),
+            );
+            if (toRemove.length > 0 && remainingIds.length >= 1) {
+              const now = Date.now();
+              const removedNames = toRemove.map((c) => c.alias || c.name).join(', ');
+              const sysMsg: ChatMessage = {
+                id: createId('msg'),
+                senderId: 'system',
+                senderName: 'System',
+                content: `${actor.alias || actor.name} removed ${removedNames} from the group`,
+                timestamp: now,
+              };
+              const tgId = targetGroup.id;
+              updateChatById(tgId, (c) => ({
+                ...c,
+                memberIds: remainingIds,
+                messages: [...c.messages, sysMsg],
+                lastActivityAt: now,
+              }));
+              showToast(
+                `${actor.alias || actor.name} removed ${removedNames} from "${targetGroup.title}"`,
+                tgId,
+              );
+            }
+          }
         } else if (action.type === 'send_dm' && cur.settings.behavior.allowAiSideDm) {
           const now = Date.now();
           const dmMsg: ChatMessage = {
@@ -855,14 +987,19 @@ export default function App() {
       setTypingCharByChat((prev) => ({ ...prev, [chatId]: null }));
       const hadMoodOrStatus = actions.some((a) => a.type === 'mood' || a.type === 'status');
       const hadCrossChatAction = actions.some(
-        (a) => a.type === 'send_dm' || a.type === 'send_group' || a.type === 'create_group',
+        (a) =>
+          a.type === 'send_dm' ||
+          a.type === 'send_group' ||
+          a.type === 'create_group' ||
+          a.type === 'add_member' ||
+          a.type === 'remove_member',
       );
       if (actions.length > 0) {
         executeAiActions(actions, character, chatId);
       }
       if (!hadCrossChatAction && mode === 'normal') {
         // Fallback Action Dispatcher for quantized models (e.g. IQ2_M) that agreed in prose
-        // to send a group message or side-DM but forgot to emit the [[SEND_GROUP]] / [[SEND_DM]] tag.
+        // to send a group message, side-DM, or add/remove a group member but forgot to emit the tag.
         const latestChat = stateRef.current.chats.find((c) => c.id === chatId);
         if (latestChat) {
           const actorGroups = stateRef.current.chats.filter(
@@ -877,6 +1014,7 @@ export default function App() {
             aiText: cleanedText,
             hasExistingGroups: actorGroups.length > 0,
             allowAiSideDm: cur.settings.behavior.allowAiSideDm,
+            allowAiCreateGroup: cur.settings.behavior.allowAiCreateGroup,
           });
 
           if (intent) {
@@ -890,6 +1028,9 @@ export default function App() {
                   return `"${g.title}" (${mNames})`;
                 })
                 .join('; ');
+              const availableContactsText = cur.characters
+                .map((c) => (c.alias ? `${c.name} (${c.alias})` : c.name))
+                .join(', ');
 
               const actionPrompt = buildCrossChatActionMessages({
                 intent,
@@ -897,6 +1038,8 @@ export default function App() {
                 persona,
                 recentMessages: latestChat.messages,
                 existingGroupsText,
+                availableContactsText,
+                currentGroupTitle: latestChat.type === 'group' ? latestChat.title : undefined,
               });
 
               const actionRaw = await generateChatCompletion({

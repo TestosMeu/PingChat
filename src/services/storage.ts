@@ -45,10 +45,10 @@ function mergeWithDefaults(parsed: Partial<AppState> | null | undefined): AppSta
       prompts: {
         ...DEFAULT_PROMPTS,
         ...(parsed.settings?.prompts ?? {}),
-        // Upgrade older saved aiCreateGroupInstruction that predated [[SEND_GROUP]] support
+        // Upgrade older saved aiCreateGroupInstruction that predated [[SEND_GROUP]] / [[ADD_MEMBER]] support
         aiCreateGroupInstruction:
           parsed.settings?.prompts?.aiCreateGroupInstruction &&
-          parsed.settings.prompts.aiCreateGroupInstruction.includes('SEND_GROUP')
+          parsed.settings.prompts.aiCreateGroupInstruction.includes('ADD_MEMBER')
             ? parsed.settings.prompts.aiCreateGroupInstruction
             : DEFAULT_PROMPTS.aiCreateGroupInstruction,
         // Upgrade older saved aiRichActionsInstruction that predated [[STICKER]] / [[MOOD]] support

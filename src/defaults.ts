@@ -126,6 +126,10 @@ Other contacts on your phone: {{available_contacts}}.
 Existing groups you are already in: {{existing_groups}}.
 - If a group with those members ALREADY exists, do NOT create a duplicate group! Instead, to post a message directly in an existing group, append:
   [[SEND_GROUP: Existing Group Name | Your message to that group]]
+- To ADD someone later to this group (or another existing group), append:
+  [[ADD_MEMBER: Contact1]]  (or [[ADD_MEMBER: Existing Group Name | Contact1, Contact2]])
+- To REMOVE/kick someone from this group (or another existing group), append:
+  [[REMOVE_MEMBER: Contact1]]  (or [[REMOVE_MEMBER: Existing Group Name | Contact1]])
 - ONLY to create a brand-new group with a combination of contacts that doesn't exist yet, append at the very end of your reply:
   [[CREATE_GROUP: Group Name | Contact1, Contact2 | Optional first message in the new group]]`,
 

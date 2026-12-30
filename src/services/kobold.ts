@@ -281,10 +281,24 @@ export interface AiStickerAction {
   name: string;
 }
 
+export interface AiAddMemberAction {
+  type: 'add_member';
+  memberNames: string[];
+  groupTitle?: string;
+}
+
+export interface AiRemoveMemberAction {
+  type: 'remove_member';
+  memberNames: string[];
+  groupTitle?: string;
+}
+
 export type AiParsedAction =
   | AiCreateGroupAction
   | AiSideDmAction
   | AiSendGroupAction
+  | AiAddMemberAction
+  | AiRemoveMemberAction
   | AiReactAction
   | AiVoiceAction
   | AiPhotoAction
@@ -334,6 +348,49 @@ export function extractAiActions(rawText: string): {
         type: 'send_group',
         groupTitle,
         content,
+      });
+    }
+    return '';
+  });
+
+  // Match [[ADD_MEMBER: Contact1, Contact2]] or [[ADD_MEMBER: Group Name | Contact1, Contact2]]
+  const addMemberRegex = /\[{1,2}\s*(?:ADD_MEMBER|ADD_TO_GROUP)\s*:\s*([\s\S]*?)(?:\]{1,2}|$)/gi;
+  cleaned = cleaned.replace(addMemberRegex, (_match, inner: string) => {
+    const cleanInner = inner.replace(/\]+$/, '').trim();
+    const parts = cleanInner.split('|').map((s) => s.trim());
+    const groupTitle = parts.length >= 2 ? parts[0] || undefined : undefined;
+    const rawMembers = parts.length >= 2 ? parts[1] || '' : parts[0] || '';
+    const memberNames = rawMembers
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (memberNames.length > 0) {
+      actions.push({
+        type: 'add_member',
+        memberNames,
+        groupTitle,
+      });
+    }
+    return '';
+  });
+
+  // Match [[REMOVE_MEMBER: Contact1]] or [[REMOVE_MEMBER: Group Name | Contact1]]
+  const removeMemberRegex =
+    /\[{1,2}\s*(?:REMOVE_MEMBER|KICK_MEMBER|KICK)\s*:\s*([\s\S]*?)(?:\]{1,2}|$)/gi;
+  cleaned = cleaned.replace(removeMemberRegex, (_match, inner: string) => {
+    const cleanInner = inner.replace(/\]+$/, '').trim();
+    const parts = cleanInner.split('|').map((s) => s.trim());
+    const groupTitle = parts.length >= 2 ? parts[0] || undefined : undefined;
+    const rawMembers = parts.length >= 2 ? parts[1] || '' : parts[0] || '';
+    const memberNames = rawMembers
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (memberNames.length > 0) {
+      actions.push({
+        type: 'remove_member',
+        memberNames,
+        groupTitle,
       });
     }
     return '';

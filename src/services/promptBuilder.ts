@@ -685,6 +685,34 @@ export function buildConversationMessages(params: {
     }
 
     if (
+      behavior.allowAiCreateGroup &&
+      allCharacters.length > 1 &&
+      /\b(add|invite|put|bring|kick|remove|adiciona|adicionar|coloca|colocar|bota|botar|tira|tirar|remove|remover|expulsa)\b/i.test(
+        recentText,
+      )
+    ) {
+      if (isGroup) {
+        const nonMembers = allCharacters
+          .filter((c) => !chat.memberIds.includes(c.id))
+          .map((c) => c.name)
+          .join(', ');
+        if (nonMembers) {
+          hints.push(
+            `Reminder: To actually add someone to THIS group right now, append [[ADD_MEMBER: ContactName]] at the end (contacts not yet in this group: ${nonMembers}). To remove someone from this group, append [[REMOVE_MEMBER: ContactName]].`,
+          );
+        } else {
+          hints.push(
+            `Reminder: To remove someone from THIS group right now, append [[REMOVE_MEMBER: ContactName]] at the end.`,
+          );
+        }
+      } else if (macros.existing_groups && macros.existing_groups !== '(None yet)') {
+        hints.push(
+          `Reminder: To add or remove someone in an existing group, append [[ADD_MEMBER: Exact Group Name | ContactName]] or [[REMOVE_MEMBER: Exact Group Name | ContactName]] at the end. Existing groups: ${macros.existing_groups}. Contacts: ${macros.available_contacts}.`,
+        );
+      }
+    }
+
+    if (
       behavior.richMediaEnabled &&
       /\b(voice\s*(?:message|note|memo|clip)?|audio|record\s+your\s+voice|áudio|manda\s+audio|manda\s+um\s+audio)\b/i.test(
         recentText,
@@ -887,9 +915,31 @@ export function detectCrossChatIntent(params: {
   aiText: string;
   hasExistingGroups: boolean;
   allowAiSideDm: boolean;
-}): 'send_group' | 'send_dm' | null {
-  const { isGroup, userText, aiText, hasExistingGroups, allowAiSideDm } = params;
+  allowAiCreateGroup?: boolean;
+}): 'send_group' | 'send_dm' | 'add_member' | 'remove_member' | null {
+  const { isGroup, userText, aiText, hasExistingGroups, allowAiSideDm, allowAiCreateGroup } =
+    params;
   const combined = `${userText}\n${aiText}`;
+
+  if (
+    allowAiCreateGroup &&
+    (isGroup || hasExistingGroups) &&
+    /\b(add|added|adding|invite|invited|put|bring|adiciona|adicionar|adicionei|coloca|colocar|coloquei|bota|botar)\b[\s\S]{0,60}\b(group|grupo|gc|chat|here|in|aqui|lá|la)\b|\b(add|added|invite|adiciona|coloca|bota)\s+[A-Z]/i.test(
+      combined,
+    )
+  ) {
+    return 'add_member';
+  }
+
+  if (
+    allowAiCreateGroup &&
+    (isGroup || hasExistingGroups) &&
+    /\b(kick|kicked|remove|removed|tira|tirar|tirei|remove|remover|removi|expulsa)\b[\s\S]{0,60}\b(group|grupo|gc|chat|here|from|aqui|daqui)\b/i.test(
+      combined,
+    )
+  ) {
+    return 'remove_member';
+  }
 
   if (
     !isGroup &&
@@ -915,18 +965,56 @@ export function detectCrossChatIntent(params: {
 }
 
 export function buildCrossChatActionMessages(params: {
-  intent: 'send_group' | 'send_dm';
+  intent: 'send_group' | 'send_dm' | 'add_member' | 'remove_member';
   character: CharacterCard;
   persona: UserPersona;
   recentMessages: ChatMessage[];
   existingGroupsText: string;
+  availableContactsText?: string;
+  currentGroupTitle?: string;
 }): OpenAIMessage[] {
-  const { intent, character, persona, recentMessages, existingGroupsText } = params;
+  const {
+    intent,
+    character,
+    persona,
+    recentMessages,
+    existingGroupsText,
+    availableContactsText,
+    currentGroupTitle,
+  } = params;
   const userName = persona.name.trim() || 'You';
   const snippet = recentMessages
     .slice(-6)
     .map((m) => `${m.senderId === 'user' ? userName : m.senderName}: ${m.content}`)
     .join('\n');
+
+  if (intent === 'add_member') {
+    return [
+      {
+        role: 'system',
+        content:
+          'You are a strict action formatter. Output ONLY one tag and nothing else — no explanation, no quotes around the tag.',
+      },
+      {
+        role: 'user',
+        content: `Recent conversation involving ${userName} and ${character.name}:\n${snippet}\n\n${currentGroupTitle ? `Current group chat: "${currentGroupTitle}"\n` : ''}Existing groups: ${existingGroupsText || '(None)'}\nAll contacts: ${availableContactsText || '(None)'}\n\nIf ${character.name} agreed to or just said they are adding a contact to a group right now, output ONLY:\n[[ADD_MEMBER: Exact Group Name | Contact1, Contact2]]\nIf ${character.name} refused or did NOT add anyone right now, output ONLY: [[NONE]]`,
+      },
+    ];
+  }
+
+  if (intent === 'remove_member') {
+    return [
+      {
+        role: 'system',
+        content:
+          'You are a strict action formatter. Output ONLY one tag and nothing else — no explanation, no quotes around the tag.',
+      },
+      {
+        role: 'user',
+        content: `Recent conversation involving ${userName} and ${character.name}:\n${snippet}\n\n${currentGroupTitle ? `Current group chat: "${currentGroupTitle}"\n` : ''}Existing groups: ${existingGroupsText || '(None)'}\nAll contacts: ${availableContactsText || '(None)'}\n\nIf ${character.name} agreed to or just said they are removing/kicking a contact from a group right now, output ONLY:\n[[REMOVE_MEMBER: Exact Group Name | Contact1]]\nIf ${character.name} refused or did NOT remove anyone right now, output ONLY: [[NONE]]`,
+      },
+    ];
+  }
 
   if (intent === 'send_group') {
     return [
