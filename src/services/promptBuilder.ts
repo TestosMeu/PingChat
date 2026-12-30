@@ -296,6 +296,11 @@ function formatMessageWithQuote(
       const snippet = chars.length > 70 ? `${chars.slice(0, 70).join('')}...` : replied.content;
       prefix = `[Replying to ${replied.senderName}: "${snippet}"] `;
     }
+  } else if (msg.crossChatQuote) {
+    const chars = Array.from(msg.crossChatQuote.content);
+    const snippet =
+      chars.length > 90 ? `${chars.slice(0, 90).join('')}...` : msg.crossChatQuote.content;
+    prefix = `[Replying privately to ${msg.crossChatQuote.senderName}'s message in group "${msg.crossChatQuote.chatTitle}": "${snippet}"] `;
   }
   let mediaPrefix = '';
   if (msg.kind === 'voice') {

@@ -150,6 +150,10 @@ export default function App() {
   const [createGroupOpen, setCreateGroupOpen] = useState(false);
   const [editingCharacter, setEditingCharacter] = useState<CharacterCard | 'new' | null>(null);
   const [forwardingMessage, setForwardingMessage] = useState<ChatMessage | null>(null);
+  const [pendingPrivateReply, setPendingPrivateReply] = useState<{
+    targetChatId: string;
+    quote: { chatTitle: string; senderName: string; content: string };
+  } | null>(null);
   const [toast, setToast] = useState<{ text: string; chatId?: string } | null>(null);
 
   // Refs for timers, aborts & latest state access inside async loops
@@ -1659,6 +1663,11 @@ export default function App() {
         cur.personas.find((p) => p.id === (chat.personaId || cur.settings.activePersonaId)) ||
         cur.personas[0];
 
+      const activePrivateQuote =
+        pendingPrivateReply && pendingPrivateReply.targetChatId === chatId
+          ? pendingPrivateReply.quote
+          : undefined;
+
       const msg: ChatMessage = {
         id: createId('msg'),
         senderId: 'user',
@@ -1666,6 +1675,7 @@ export default function App() {
         content: text,
         timestamp: Date.now(),
         replyToId,
+        ...(activePrivateQuote ? { crossChatQuote: activePrivateQuote } : {}),
         read: false,
         ...(media
           ? {
@@ -1675,6 +1685,9 @@ export default function App() {
             }
           : {}),
       };
+      if (activePrivateQuote) {
+        setPendingPrivateReply(null);
+      }
 
       idleNudgeCountRef.current[chatId] = 0;
       pendingUserMsgsRef.current[chatId] = [
@@ -1690,7 +1703,7 @@ export default function App() {
 
       scheduleAutoReply(chatId);
     },
-    [scheduleAutoReply, updateChatById],
+    [pendingPrivateReply, scheduleAutoReply, updateChatById],
   );
 
   // Import SillyTavern cards (.png / .json)
@@ -1729,7 +1742,7 @@ export default function App() {
 
   // Open or create a 1-on-1 DM with a character (starts clean, ignoring first_mes!)
   const handleStartDm = useCallback(
-    (characterId: string) => {
+    (characterId: string): string | null => {
       const existing = stateRef.current.chats.find(
         (c) => c.type === 'dm' && c.memberIds.length === 1 && c.memberIds[0] === characterId,
       );
@@ -1737,11 +1750,11 @@ export default function App() {
         setActiveTab('chats');
         setActiveChatId(existing.id);
         updateChatById(existing.id, (c) => ({ ...c, unreadCount: 0 }));
-        return;
+        return existing.id;
       }
 
       const char = stateRef.current.characters.find((c) => c.id === characterId);
-      if (!char) return;
+      if (!char) return null;
 
       const now = Date.now();
       const newChat: ChatSession = {
@@ -1763,6 +1776,7 @@ export default function App() {
       }));
       setActiveTab('chats');
       setActiveChatId(newChat.id);
+      return newChat.id;
     },
     [updateChatById, updateState],
   );
@@ -2204,6 +2218,25 @@ export default function App() {
             }}
             onOpenCharacterEditor={(char) => setEditingCharacter(char)}
             onStartDm={handleStartDm}
+            pendingPrivateReply={
+              pendingPrivateReply?.targetChatId === activeChat.id
+                ? pendingPrivateReply.quote
+                : null
+            }
+            onClearPrivateReply={() => setPendingPrivateReply(null)}
+            onReplyPrivately={(msg) => {
+              const dmId = handleStartDm(msg.senderId);
+              if (dmId) {
+                setPendingPrivateReply({
+                  targetChatId: dmId,
+                  quote: {
+                    chatTitle: activeChat.title || 'Group',
+                    senderName: msg.senderName,
+                    content: msg.content,
+                  },
+                });
+              }
+            }}
           />
         ) : (
           <div className="empty-state">

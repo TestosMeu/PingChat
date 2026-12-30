@@ -143,6 +143,9 @@ interface ChatWindowProps {
   onToggleGroupMember: (characterId: string, add: boolean) => void;
   onOpenCharacterEditor: (char: CharacterCard) => void;
   onStartDm: (characterId: string) => void;
+  pendingPrivateReply?: { chatTitle: string; senderName: string; content: string } | null;
+  onClearPrivateReply: () => void;
+  onReplyPrivately: (message: ChatMessage) => void;
 }
 
 export function ChatWindow({
@@ -177,6 +180,9 @@ export function ChatWindow({
   onToggleGroupMember,
   onOpenCharacterEditor,
   onStartDm,
+  pendingPrivateReply,
+  onClearPrivateReply,
+  onReplyPrivately,
 }: ChatWindowProps) {
   const [draft, setDraft] = useState('');
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
@@ -318,6 +324,13 @@ export function ChatWindow({
       inputRef.current?.focus();
     }
   };
+
+  useEffect(() => {
+    if (pendingPrivateReply) {
+      setReplyTo(null);
+      window.setTimeout(() => inputRef.current?.focus(), 60);
+    }
+  }, [pendingPrivateReply]);
 
   const handleSend = () => {
     const text = draft.trim();
@@ -855,6 +868,14 @@ export function ChatWindow({
                                 <div className="msg-quote-text">{quotedMsg.content}</div>
                               </div>
                             )}
+                            {!quotedMsg && msg.crossChatQuote && (
+                              <div className="msg-quote-box" style={{ cursor: 'default' }}>
+                                <div className="msg-quote-sender">
+                                  {msg.crossChatQuote.chatTitle} · {msg.crossChatQuote.senderName}
+                                </div>
+                                <div className="msg-quote-text">{msg.crossChatQuote.content}</div>
+                              </div>
+                            )}
                             {msg.kind === 'voice' ? (
                               <div>
                                 <div className="voice-bubble-btn">
@@ -1152,6 +1173,29 @@ export function ChatWindow({
           </div>
         )}
 
+        {!replyTo && pendingPrivateReply && (
+          <div className="reply-preview-bar">
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div style={{ fontWeight: 600, fontSize: 11.5 }}>
+                Replying privately · {pendingPrivateReply.chatTitle} ({pendingPrivateReply.senderName})
+              </div>
+              <div
+                style={{
+                  color: 'var(--text-secondary)',
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+              >
+                {pendingPrivateReply.content}
+              </div>
+            </div>
+            <button className="icon-btn" onClick={onClearPrivateReply}>
+              <X size={15} />
+            </button>
+          </div>
+        )}
+
         {pendingPhotoUrl && (
           <div className="reply-preview-bar" style={{ alignItems: 'center' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
@@ -1437,6 +1481,19 @@ export function ChatWindow({
             >
               <CornerUpLeft size={15} /> Reply / Quote
             </button>
+            {chat.type === 'group' &&
+              menuState.msg.senderId !== 'user' &&
+              menuState.msg.senderId !== 'system' && (
+                <button
+                  className="menu-item"
+                  onClick={() => {
+                    onReplyPrivately(menuState.msg);
+                    setMenuState(null);
+                  }}
+                >
+                  <Forward size={15} /> Reply Privately (DM)
+                </button>
+              )}
             <button
               className="menu-item"
               onClick={() => {

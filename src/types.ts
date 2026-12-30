@@ -56,6 +56,12 @@ export interface ChatMessage {
   content: string;
   timestamp: number;
   replyToId?: string;
+  /** Optional quote when replying privately in DM to a specific group message */
+  crossChatQuote?: {
+    chatTitle: string;
+    senderName: string;
+    content: string;
+  };
   reactions?: MessageReaction[];
   pinned?: boolean;
   /** Visual read indicator for user messages */
