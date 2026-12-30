@@ -50,6 +50,7 @@ function mergeWithDefaults(parsed: Partial<AppState> | null | undefined): AppSta
 
   const characters = Array.isArray(parsed.characters) ? parsed.characters : [];
   const chats = Array.isArray(parsed.chats) ? parsed.chats : [];
+  const moments = Array.isArray(parsed.moments) ? parsed.moments : [];
   const now = typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now();
 
   const activePersonaId =
@@ -69,6 +70,7 @@ function mergeWithDefaults(parsed: Partial<AppState> | null | undefined): AppSta
         description: 'Default workspace',
         characterIds: characters.map((c) => c.id),
         chats,
+        moments,
         activePersonaId,
         createdAt: now,
         updatedAt: now,
@@ -85,6 +87,7 @@ function mergeWithDefaults(parsed: Partial<AppState> | null | undefined): AppSta
     characters,
     personas,
     chats,
+    moments,
     sessions,
     activeSessionId,
     lorebook: Array.isArray(parsed.lorebook) ? parsed.lorebook : [],

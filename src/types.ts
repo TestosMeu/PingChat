@@ -1,6 +1,6 @@
 export type ThemeMode = 'dark' | 'light';
 
-export type MainTab = 'chats' | 'world' | 'contacts' | 'sessions' | 'me';
+export type MainTab = 'chats' | 'world' | 'moments' | 'contacts' | 'sessions' | 'me';
 
 export interface CharacterCard {
   id: string;
@@ -24,6 +24,10 @@ export interface CharacterCard {
   statusText?: string;
   /** Current tracked emotional mood (e.g. "happy", "teasing", "affectionate", "sleepy") */
   mood?: string;
+  /** Optional relationship / affinity tracker with the user (0-100) */
+  relationshipScore?: number;
+  /** Short relationship label (e.g. "Acquaintance", "Close Friend", "Trusting", "Rival") */
+  relationshipLabel?: string;
   /** Optional manual presence override */
   presence?: 'online' | 'busy' | 'away';
   /** Web Speech TTS voice settings per character */
@@ -113,6 +117,8 @@ export interface ChatSession {
   chatScenario: string;
   /** Editable long-term memory / summary injected in prompt */
   chatMemory: string;
+  /** Optional Author's Note injected near the end of history to steer tone/scene */
+  authorNote?: string;
   /** ID of the last message already consolidated into chatMemory */
   lastSummarizedMessageId?: string;
   /** Timestamp of last memory consolidation */
@@ -259,10 +265,34 @@ export interface AppSettings {
   behavior: BehaviorSettings;
 }
 
+export interface MomentComment {
+  id: string;
+  authorId: string;
+  authorName: string;
+  content: string;
+  timestamp: number;
+}
+
+export interface MomentPost {
+  id: string;
+  authorId: string;
+  authorName: string;
+  content: string;
+  photoCaption?: string;
+  photoDataUrl?: string;
+  mood?: string;
+  kind?: 'moment' | 'diary';
+  likes: string[];
+  comments: MomentComment[];
+  timestamp: number;
+}
+
 export interface CharacterLiveState {
   mood?: string;
   statusText?: string;
   presence?: 'online' | 'busy' | 'away';
+  relationshipScore?: number;
+  relationshipLabel?: string;
 }
 
 export interface RpSession {
@@ -273,7 +303,9 @@ export interface RpSession {
   characterIds: string[];
   /** Isolated DMs and group chats belonging to this session */
   chats: ChatSession[];
-  /** Per-character saved mood/status/presence for this session */
+  /** Isolated WeChat Moments & Diary posts belonging to this session */
+  moments?: MomentPost[];
+  /** Per-character saved mood/status/presence/relationship for this session */
   characterStates?: Record<string, CharacterLiveState>;
   /** Optional persona remembered for this session */
   activePersonaId?: string;
@@ -287,6 +319,7 @@ export interface AppState {
   characters: CharacterCard[];
   personas: UserPersona[];
   chats: ChatSession[];
+  moments?: MomentPost[];
   sessions?: RpSession[];
   activeSessionId?: string;
   lorebook: LoreEntry[];

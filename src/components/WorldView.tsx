@@ -96,6 +96,7 @@ export function WorldView({
   const [editRoomOpen, setEditRoomOpen] = useState(false);
   const [roomTitleDraft, setRoomTitleDraft] = useState('');
   const [roomDescDraft, setRoomDescDraft] = useState('');
+  const [roomAuthorNoteDraft, setRoomAuthorNoteDraft] = useState('');
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
   const [editingMsgText, setEditingMsgText] = useState('');
   const [isMobile, setIsMobile] = useState(
@@ -242,6 +243,7 @@ export function WorldView({
                       onClick={() => {
                         setRoomTitleDraft(activeScene.title);
                         setRoomDescDraft(activeScene.chatScenario || '');
+                        setRoomAuthorNoteDraft(activeScene.authorNote || '');
                         setEditRoomOpen(true);
                       }}
                     >
@@ -677,12 +679,21 @@ export function WorldView({
                   onChange={(e) => setRoomTitleDraft(e.target.value)}
                 />
               </div>
-              <div className="field" style={{ marginBottom: 0 }}>
+              <div className="field">
                 <label>Atmosphere / Setting Description</label>
                 <textarea
-                  style={{ minHeight: 90 }}
+                  style={{ minHeight: 80 }}
                   value={roomDescDraft}
                   onChange={(e) => setRoomDescDraft(e.target.value)}
+                />
+              </div>
+              <div className="field" style={{ marginBottom: 0 }}>
+                <label>Author&apos;s Note (Tone / Direction for this Room)</label>
+                <textarea
+                  style={{ minHeight: 64 }}
+                  placeholder="Optional steering injected near the end of scene history..."
+                  value={roomAuthorNoteDraft}
+                  onChange={(e) => setRoomAuthorNoteDraft(e.target.value)}
                 />
               </div>
             </div>
@@ -696,6 +707,7 @@ export function WorldView({
                   onUpdateScene(activeScene.id, {
                     title: roomTitleDraft.trim() || activeScene.title,
                     chatScenario: roomDescDraft.trim(),
+                    authorNote: roomAuthorNoteDraft.trim() || undefined,
                   });
                   setEditRoomOpen(false);
                 }}

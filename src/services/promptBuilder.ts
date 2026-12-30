@@ -462,6 +462,13 @@ export function buildConversationMessages(params: {
     if (character.mood?.trim()) liveStateLines.push(`Your current emotional mood: ${character.mood.trim()}`);
     if (character.statusText?.trim()) liveStateLines.push(`Your current status: ${character.statusText.trim()}`);
   }
+  if (typeof character.relationshipScore === 'number' || character.relationshipLabel?.trim()) {
+    const score = typeof character.relationshipScore === 'number' ? character.relationshipScore : 50;
+    const relLabel = character.relationshipLabel?.trim() || 'Acquaintance';
+    liveStateLines.push(
+      `Your current relationship with ${macros.user}: ${relLabel} (Affinity ${score}/100) — let this naturally color your warmth, trust, and reactions.`,
+    );
+  }
   if (chat.muted) {
     liveStateLines.push(
       `Notification status: ${macros.user} currently has this chat muted (they won't get alerts from you right now).`,
@@ -754,33 +761,10 @@ If ${macros.char} actually sends a message on their phone during this scene, app
           : localAddon.recencyHint;
         hints.push(customHint);
       }
-      // If the character very recently interacted with user in-person (e.g. Office), surface a brief recency anchor
-    if (!isScene && behavior.crossChatAwarenessEnabled) {
-      const recentScene = allChats
-        .filter(
-          (c) =>
-            c.type === 'scene' &&
-            (c.memberIds.includes(character.id) ||
-              c.messages.some((m) => m.senderId === character.id)) &&
-            c.messages.length > 0 &&
-            Date.now() - c.lastActivityAt < 15 * 60_000,
-        )
-        .sort((a, b) => b.lastActivityAt - a.lastActivityAt)[0];
-      if (recentScene) {
-        const sceneTail = recentScene.messages
-          .filter((m) => m.senderId !== 'system')
-          .slice(-3)
-          .map((m) => `${m.senderId === 'user' ? macros.user : m.senderName}: ${m.content.slice(0, 140)}`)
-          .join(' | ');
-        if (sceneTail) {
-          hints.push(
-            `Recent In-Person Continuity (${recentScene.title}): ${sceneTail}. Remember what just happened in person.`,
-          );
-        }
+      if (chat.authorNote?.trim()) {
+        hints.push(`[Author's Note — Scene/Tone Direction: ${replaceMacros(chat.authorNote, macros).trim()}]`);
       }
-    }
-
-    if (hints.length > 0) {
+      if (hints.length > 0) {
         history.push({
           role: 'user',
           content: `[System Hint: ${hints.join(' ')}]`,
@@ -1016,6 +1000,10 @@ If ${macros.char} actually sends a message on their phone during this scene, app
         ? replaceMacros(prompts.customModeHint, macros).trim()
         : localAddon.recencyHint;
       hints.push(customHint);
+    }
+
+    if (chat.authorNote?.trim()) {
+      hints.push(`[Author's Note — Tone/Plot Direction: ${replaceMacros(chat.authorNote, macros).trim()}]`);
     }
 
     // Self-correct if recent assistant/chat bubbles slipped into SillyTavern *action* or (action) narration
@@ -1404,15 +1392,92 @@ export function buildMoodStatusMessages(params: {
     .map((m) => `${m.senderId === 'user' ? userName : m.senderName}: ${m.content}`)
     .join('\n');
 
+  const curScore = typeof character.relationshipScore === 'number' ? character.relationshipScore : 50;
+  const curLabel = character.relationshipLabel?.trim() || 'Acquaintance';
+
   return [
     {
       role: 'system',
       content:
-        'You track a character\'s live phone status and emotional mood. Output ONLY two tags: [[MOOD: one_word]] [[STATUS: 2-4 words]]. Nothing else.',
+        'You track a character\'s live phone status, emotional mood, and relationship affinity with the user. Output ONLY three tags: [[MOOD: one_word]] [[STATUS: 2-4 words]] [[REL: delta | Short Label]]. Nothing else.',
     },
     {
       role: 'user',
-      content: `Current local time: ${getCurrentTimeContext()}\nCharacter: ${character.name}\nPrevious mood: ${character.mood || 'none'}\nPrevious status: ${character.statusText || 'Online'}\n\nRecent messages:\n${snippet}\n\nOutput ONLY the updated mood (1 word like happy, teasing, flustered, affectionate, annoyed, sleepy, excited, curious, calm, shy) and short activity status (2-4 words like "Texting in bed", "At a café", "Gaming late", "Online"):\n[[MOOD: ...]] [[STATUS: ...]]`,
+      content: `Current local time: ${getCurrentTimeContext()}\nCharacter: ${character.name}\nPrevious mood: ${character.mood || 'none'}\nPrevious status: ${character.statusText || 'Online'}\nCurrent relationship with ${userName}: ${curLabel} (${curScore}/100)\n\nRecent messages:\n${snippet}\n\nOutput ONLY the updated mood (1 word), short activity status (2-4 words), and subtle affinity change (-3 to +3, or 0 if unchanged) + 1-2 word relationship label (e.g. Stranger, Acquaintance, Friendly, Close Friend, Trusting, Flirty, Devoted, Annoyed, Rival):\n[[MOOD: ...]] [[STATUS: ...]] [[REL: +0 | ...]]`,
+    },
+  ];
+}
+
+export function buildMomentPostMessages(params: {
+  character: CharacterCard;
+  persona: UserPersona;
+  allChats: ChatSession[];
+  kind: 'moment' | 'diary';
+}): OpenAIMessage[] {
+  const { character, persona, allChats, kind } = params;
+  const userName = persona.name.trim() || 'You';
+
+  const recentContext = allChats
+    .filter(
+      (c) =>
+        (c.memberIds.includes(character.id) ||
+          (c.type === 'scene' && c.messages.some((m) => m.senderId === character.id))) &&
+        (c.messages.length > 0 || Boolean(c.chatMemory?.trim())),
+    )
+    .sort((a, b) => b.lastActivityAt - a.lastActivityAt)
+    .slice(0, 3)
+    .map((c) => {
+      const label =
+        c.type === 'dm'
+          ? `DM with ${userName}`
+          : c.type === 'scene'
+            ? `In-Person at ${c.title}`
+            : `Group "${c.title}"`;
+      const mem = c.chatMemory?.trim() ? `Memory: ${c.chatMemory.trim().slice(0, 350)}\n` : '';
+      const tail = c.messages
+        .filter((m) => m.senderId !== 'system')
+        .slice(-5)
+        .map((m) => `${m.senderId === 'user' ? userName : m.senderName}: ${m.content}`)
+        .join('\n');
+      return `[${label}]\n${mem}${tail}`;
+    })
+    .join('\n\n');
+
+  const isDiary = kind === 'diary';
+  return [
+    {
+      role: 'system',
+      content: isDiary
+        ? `You are ${character.name} writing a private first-person diary entry (3-5 natural sentences) reflecting honestly on your recent day, feelings, and interactions with ${userName} or friends. Stay 100% in character. Output ONLY the diary text — no title, no date header, no prefix.`
+        : `You are ${character.name} posting a short WeChat Moments status update (1-3 punchy sentences, optional 1-2 emojis) for your friends/contacts to see. You may optionally append [[PHOTO: brief description of a photo you snapped]] at the very end if it fits. Stay 100% in character. Output ONLY the post text (and optional [[PHOTO:...]] tag).`,
+    },
+    {
+      role: 'user',
+      content: `Current local time: ${getCurrentTimeContext()}\nCharacter: ${character.name}\nPersonality: ${character.personality || character.description.slice(0, 450)}\nMood: ${character.mood || 'neutral'}\nRelationship with ${userName}: ${character.relationshipLabel || 'Acquaintance'} (${character.relationshipScore ?? 50}/100)\n\nRecent events & chats:\n${recentContext || '(A quiet day so far)'}\n\nWrite ${character.name}'s ${isDiary ? 'private diary reflection' : 'WeChat Moment post'} right now:`,
+    },
+  ];
+}
+
+export function buildMomentCommentMessages(params: {
+  character: CharacterCard;
+  persona: UserPersona;
+  post: { authorName: string; content: string; photoCaption?: string; comments: { authorName: string; content: string }[] };
+}): OpenAIMessage[] {
+  const { character, persona, post } = params;
+  const userName = persona.name.trim() || 'You';
+  const thread = post.comments
+    .slice(-6)
+    .map((c) => `${c.authorName}: ${c.content}`)
+    .join('\n');
+
+  return [
+    {
+      role: 'system',
+      content: `You are ${character.name} leaving a short, natural WeChat Moments comment (1 short sentence, casual & in-character). Do NOT prefix with your name.`,
+    },
+    {
+      role: 'user',
+      content: `Character: ${character.name} (${character.personality || character.description.slice(0, 300)})\nUser: ${userName}\n\nMoment by ${post.authorName}:\n"${post.content}"${post.photoCaption ? `\n[Attached Photo: ${post.photoCaption}]` : ''}\n${thread ? `\nComments so far:\n${thread}` : ''}\n\nWrite ${character.name}'s brief reply comment:`,
     },
   ];
 }

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Building2, Layers, MessageCircle, Settings, Users } from 'lucide-react';
+import { Building2, Compass, Layers, MessageCircle, Settings, Users } from 'lucide-react';
 import { Avatar } from './components/Avatar';
 import { ChatList } from './components/ChatList';
 import { ChatWindow } from './components/ChatWindow';
 import { ContactsView } from './components/ContactsView';
 import { CharacterEditorModal, CreateGroupModal, ForwardModal } from './components/Modals';
+import { MomentsView } from './components/MomentsView';
 import { SessionsView } from './components/SessionsView';
 import { SettingsView } from './components/SettingsView';
 import { WorldView } from './components/WorldView';
@@ -23,6 +24,8 @@ import {
   buildConversationMessages,
   buildCrossChatActionMessages,
   buildMemorySummaryMessages,
+  buildMomentCommentMessages,
+  buildMomentPostMessages,
   buildMoodStatusMessages,
   computeBubbleTypingDelay,
   detectCrossChatIntent,
@@ -46,6 +49,8 @@ import type {
   ChatSession,
   LoreEntry,
   MainTab,
+  MomentComment,
+  MomentPost,
   RpSession,
   StickerItem,
   UserPersona,
@@ -122,11 +127,19 @@ function captureCharacterStates(
 ): Record<string, CharacterLiveState> {
   const out: Record<string, CharacterLiveState> = {};
   for (const ch of characters) {
-    if (ch.mood || ch.statusText || (ch.presence && ch.presence !== 'online')) {
+    if (
+      ch.mood ||
+      ch.statusText ||
+      (ch.presence && ch.presence !== 'online') ||
+      typeof ch.relationshipScore === 'number' ||
+      ch.relationshipLabel
+    ) {
       out[ch.id] = {
         mood: ch.mood || '',
         statusText: ch.statusText || '',
         presence: ch.presence || 'online',
+        relationshipScore: ch.relationshipScore,
+        relationshipLabel: ch.relationshipLabel,
       };
     }
   }
@@ -183,6 +196,7 @@ function syncActiveSessionIntoState(s: AppState): AppState {
         ? {
             ...sess,
             chats: s.chats,
+            moments: s.moments || [],
             characterStates: charStates,
             activePersonaId: s.settings.activePersonaId,
             updatedAt: s.updatedAt || Date.now(),
@@ -228,6 +242,7 @@ export default function App() {
   >({});
   const [generatingChats, setGeneratingChats] = useState<Record<string, boolean>>({});
   const [summarizingChats, setSummarizingChats] = useState<Record<string, boolean>>({});
+  const [generatingMoment, setGeneratingMoment] = useState(false);
 
   // Modals & notifications
   const [createGroupOpen, setCreateGroupOpen] = useState(false);
@@ -594,6 +609,20 @@ export default function App() {
             characters: prev.characters.map((ch) =>
               ch.id === actor.id ? { ...ch, mood: action.mood } : ch,
             ),
+          }));
+        } else if (action.type === 'relationship' && cur.settings.behavior.dynamicStatusEnabled) {
+          updateState((prev) => ({
+            ...prev,
+            characters: prev.characters.map((ch) => {
+              if (ch.id !== actor.id) return ch;
+              const curScore = typeof ch.relationshipScore === 'number' ? ch.relationshipScore : 50;
+              const nextScore = Math.max(0, Math.min(100, curScore + action.delta));
+              return {
+                ...ch,
+                relationshipScore: nextScore,
+                ...(action.label ? { relationshipLabel: action.label } : {}),
+              };
+            }),
           }));
         } else if (action.type === 'sticker' && cur.settings.behavior.richMediaEnabled) {
           const norm = (s: string) => s.trim().toLowerCase().replace(/[\s_-]+/g, '');
@@ -1571,7 +1600,7 @@ export default function App() {
               .then((rawState) => {
                 const { actions: stateActions } = extractAiActions(rawState);
                 const onlyMoodStatus = stateActions.filter(
-                  (a) => a.type === 'mood' || a.type === 'status',
+                  (a) => a.type === 'mood' || a.type === 'status' || a.type === 'relationship',
                 );
                 if (onlyMoodStatus.length > 0) {
                   executeAiActions(onlyMoodStatus, character, chatId);
@@ -2352,6 +2381,8 @@ export default function App() {
             mood: st?.mood || '',
             statusText: st?.statusText || '',
             presence: st?.presence || 'online',
+            relationshipScore: st?.relationshipScore ?? 50,
+            relationshipLabel: st?.relationshipLabel || 'Acquaintance',
           };
         });
         const nextPersonaId =
@@ -2362,6 +2393,7 @@ export default function App() {
           ...synced,
           activeSessionId: target.id,
           chats: target.chats || [],
+          moments: target.moments || [],
           characters: restoredChars,
           settings: {
             ...synced.settings,
@@ -2403,6 +2435,8 @@ export default function App() {
           mood: '',
           statusText: '',
           presence: 'online' as const,
+          relationshipScore: 50,
+          relationshipLabel: 'Acquaintance',
         }));
         const nextPersonaId =
           data.activePersonaId && synced.personas.some((p) => p.id === data.activePersonaId)
@@ -2413,6 +2447,7 @@ export default function App() {
           sessions: [newSession, ...(synced.sessions || [])],
           activeSessionId: newSession.id,
           chats: [],
+          moments: [],
           characters: cleanChars,
           settings: {
             ...synced.settings,
@@ -2530,6 +2565,146 @@ export default function App() {
     [showToast, stopAllActiveActivity, updateState],
   );
 
+  const handleGenerateMoment = useCallback(
+    async (characterId: string | 'random', kind: 'moment' | 'diary') => {
+      if (generatingMoment) return;
+      const cur = stateRef.current;
+      const cast = getSessionCharacters(cur);
+      if (cast.length === 0) return;
+      const chosen =
+        characterId === 'random'
+          ? cast[Math.floor(Math.random() * cast.length)]
+          : cast.find((c) => c.id === characterId) || cast[0];
+      const persona =
+        cur.personas.find((p) => p.id === cur.settings.activePersonaId) || cur.personas[0];
+      const preset =
+        cur.settings.presets.find((p) => p.id === cur.settings.activePresetId) ||
+        cur.settings.presets[0];
+
+      setGeneratingMoment(true);
+      try {
+        const raw = await generateChatCompletion({
+          baseUrl: cur.settings.koboldUrl,
+          apiKey: cur.settings.apiKey,
+          modelName: cur.settings.modelName,
+          messages: buildMomentPostMessages({
+            character: chosen,
+            persona,
+            allChats: cur.chats,
+            kind,
+          }),
+          preset: {
+            ...preset,
+            max_tokens: kind === 'diary' ? 260 : 160,
+          },
+        });
+        const { cleanedText, actions } = extractAiActions(raw);
+        const photoAct = actions.find((a) => a.type === 'photo');
+        const cleanBody = cleanedText
+          .replace(/<think>[\s\S]*?<\/think>/gi, '')
+          .replace(/^\s*["“]|["”]\s*$/g, '')
+          .trim();
+        if (!cleanBody) return;
+
+        const post: MomentPost = {
+          id: createId('mom'),
+          authorId: chosen.id,
+          authorName: chosen.alias || chosen.name,
+          content: cleanBody,
+          photoCaption: photoAct && photoAct.type === 'photo' ? photoAct.description : undefined,
+          mood: chosen.mood,
+          kind,
+          likes: [],
+          comments: [],
+          timestamp: Date.now(),
+        };
+        updateState((prev) => ({
+          ...prev,
+          moments: [post, ...(prev.moments || [])],
+        }));
+        showToast(
+          kind === 'diary'
+            ? `📖 ${chosen.alias || chosen.name} wrote a diary entry`
+            : `✨ ${chosen.alias || chosen.name} posted a new Moment`,
+        );
+      } catch (err) {
+        showToast((err as Error)?.message || 'Failed to generate Moment');
+      } finally {
+        setGeneratingMoment(false);
+      }
+    },
+    [generatingMoment, showToast, updateState],
+  );
+
+  const handleTriggerMomentReactions = useCallback(
+    async (postId: string) => {
+      if (generatingMoment) return;
+      const cur = stateRef.current;
+      const post = (cur.moments || []).find((p) => p.id === postId);
+      if (!post) return;
+      const cast = getSessionCharacters(cur).filter((c) => c.id !== post.authorId);
+      if (cast.length === 0) return;
+
+      const persona =
+        cur.personas.find((p) => p.id === cur.settings.activePersonaId) || cur.personas[0];
+      const preset =
+        cur.settings.presets.find((p) => p.id === cur.settings.activePresetId) ||
+        cur.settings.presets[0];
+
+      // Pick 1-2 characters who haven't commented yet (or random)
+      const shuffled = [...cast].sort(() => Math.random() - 0.5).slice(0, Math.min(2, cast.length));
+      setGeneratingMoment(true);
+      try {
+        for (const ch of shuffled) {
+          const latestPost = (stateRef.current.moments || []).find((p) => p.id === postId) || post;
+          const raw = await generateChatCompletion({
+            baseUrl: cur.settings.koboldUrl,
+            apiKey: cur.settings.apiKey,
+            modelName: cur.settings.modelName,
+            messages: buildMomentCommentMessages({
+              character: ch,
+              persona,
+              post: latestPost,
+            }),
+            preset: { ...preset, max_tokens: 90 },
+          });
+          const text = raw
+            .replace(/<think>[\s\S]*?<\/think>/gi, '')
+            .replace(/^\s*["“]|["”]\s*$/g, '')
+            .trim();
+          const newComment: MomentComment | null = text
+            ? {
+                id: createId('mc'),
+                authorId: ch.id,
+                authorName: ch.alias || ch.name,
+                content: text,
+                timestamp: Date.now(),
+              }
+            : null;
+          const likesPost = Math.random() < 0.7;
+          updateState((prev) => ({
+            ...prev,
+            moments: (prev.moments || []).map((p) => {
+              if (p.id !== postId) return p;
+              const nextLikes =
+                likesPost && !p.likes.includes(ch.id) ? [...p.likes, ch.id] : p.likes;
+              return {
+                ...p,
+                likes: nextLikes,
+                comments: newComment ? [...p.comments, newComment] : p.comments,
+              };
+            }),
+          }));
+        }
+      } catch {
+        // ignore
+      } finally {
+        setGeneratingMoment(false);
+      }
+    },
+    [generatingMoment, updateState],
+  );
+
   const activeSession = getActiveSession(state);
   const sessionCharacters = getSessionCharacters(state);
   const sessionChats = getSessionVisibleChats(state);
@@ -2578,6 +2753,14 @@ export default function App() {
         </button>
 
         <button
+          className={`rail-btn ${activeTab === 'moments' ? 'active' : ''}`}
+          title="Moments & Character Diary"
+          onClick={() => setActiveTab('moments')}
+        >
+          <Compass size={21} />
+        </button>
+
+        <button
           className={`rail-btn ${activeTab === 'contacts' ? 'active' : ''}`}
           title="Contacts"
           onClick={() => setActiveTab('contacts')}
@@ -2605,7 +2788,10 @@ export default function App() {
       </aside>
 
       {/* SIDEBAR COLUMN (Chats / Contacts) */}
-      {activeTab !== 'me' && activeTab !== 'sessions' && activeTab !== 'world' && (
+      {activeTab !== 'me' &&
+        activeTab !== 'sessions' &&
+        activeTab !== 'world' &&
+        activeTab !== 'moments' && (
         <section className="sidebar-panel">
           {activeTab === 'chats' ? (
             <ChatList
@@ -2680,10 +2866,81 @@ export default function App() {
       {/* MAIN CONTENT PANEL */}
       <main
         className={`main-panel ${
-          activeTab !== 'me' && activeTab !== 'sessions' && activeTab !== 'world' ? 'chat-pane' : ''
+          activeTab !== 'me' &&
+          activeTab !== 'sessions' &&
+          activeTab !== 'world' &&
+          activeTab !== 'moments'
+            ? 'chat-pane'
+            : ''
         }`}
       >
-        {activeTab === 'world' ? (
+        {activeTab === 'moments' ? (
+          <MomentsView
+            posts={state.moments || []}
+            characters={sessionCharacters}
+            activePersona={activePersona}
+            isGenerating={generatingMoment}
+            onCreateUserPost={(content, photoDataUrl) => {
+              const post: MomentPost = {
+                id: createId('mom'),
+                authorId: 'user',
+                authorName: activePersona?.name || 'You',
+                content,
+                photoDataUrl,
+                kind: 'moment',
+                likes: [],
+                comments: [],
+                timestamp: Date.now(),
+              };
+              updateState((prev) => ({
+                ...prev,
+                moments: [post, ...(prev.moments || [])],
+              }));
+              // Automatically let 1-2 characters react shortly after user posts
+              if (stateRef.current.settings.behavior.autoReplyEnabled) {
+                window.setTimeout(() => {
+                  handleTriggerMomentReactions(post.id);
+                }, 1400);
+              }
+            }}
+            onGenerateCharPost={handleGenerateMoment}
+            onToggleLike={(postId) =>
+              updateState((prev) => ({
+                ...prev,
+                moments: (prev.moments || []).map((p) => {
+                  if (p.id !== postId) return p;
+                  const has = p.likes.includes('user');
+                  return {
+                    ...p,
+                    likes: has ? p.likes.filter((x) => x !== 'user') : [...p.likes, 'user'],
+                  };
+                }),
+              }))
+            }
+            onAddUserComment={(postId, content) => {
+              const comment: MomentComment = {
+                id: createId('mc'),
+                authorId: 'user',
+                authorName: activePersona?.name || 'You',
+                content,
+                timestamp: Date.now(),
+              };
+              updateState((prev) => ({
+                ...prev,
+                moments: (prev.moments || []).map((p) =>
+                  p.id === postId ? { ...p, comments: [...p.comments, comment] } : p,
+                ),
+              }));
+            }}
+            onTriggerCharReactions={handleTriggerMomentReactions}
+            onDeletePost={(postId) =>
+              updateState((prev) => ({
+                ...prev,
+                moments: (prev.moments || []).filter((p) => p.id !== postId),
+              }))
+            }
+          />
+        ) : activeTab === 'world' ? (
           <WorldView
             scenes={worldScenes}
             activeSceneId={activeSceneId}
@@ -3123,6 +3380,14 @@ export default function App() {
             {worldUnread > 0 && <span className="unread-badge">{worldUnread}</span>}
           </div>
           <span>World</span>
+        </button>
+
+        <button
+          className={`mobile-tab-btn ${activeTab === 'moments' ? 'active' : ''}`}
+          onClick={() => setActiveTab('moments')}
+        >
+          <Compass size={21} />
+          <span>Moments</span>
         </button>
 
         <button

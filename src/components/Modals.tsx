@@ -226,6 +226,12 @@ export function CharacterEditorModal({
   const [textingNotes, setTextingNotes] = useState(initial?.textingNotes ?? '');
   const [statusText, setStatusText] = useState(initial?.statusText ?? '');
   const [mood, setMood] = useState(initial?.mood ?? '');
+  const [relationshipScore, setRelationshipScore] = useState<number>(
+    initial?.relationshipScore ?? 50,
+  );
+  const [relationshipLabel, setRelationshipLabel] = useState(
+    initial?.relationshipLabel ?? 'Acquaintance',
+  );
   const [presence, setPresence] = useState<'' | 'online' | 'busy' | 'away'>(
     initial?.presence ?? '',
   );
@@ -271,6 +277,8 @@ export function CharacterEditorModal({
       textingNotes,
       statusText: statusText.trim(),
       mood: mood.trim() || undefined,
+      relationshipScore,
+      relationshipLabel: relationshipLabel.trim() || undefined,
       presence: presence || undefined,
       voiceName: voiceName.trim() || DEFAULT_EDGE_VOICE,
       voiceRate,
@@ -357,6 +365,29 @@ export function CharacterEditorModal({
                 placeholder="e.g. happy, teasing, flustered..."
                 value={mood}
                 onChange={(e) => setMood(e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="grid-2">
+            <div className="field">
+              <label>Relationship Label</label>
+              <input
+                type="text"
+                placeholder="e.g. Acquaintance, Close Friend, Rival..."
+                value={relationshipLabel}
+                onChange={(e) => setRelationshipLabel(e.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label>Affinity ({relationshipScore}/100)</label>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={relationshipScore}
+                onChange={(e) => setRelationshipScore(parseInt(e.target.value, 10))}
+                style={{ width: '100%', accentColor: 'var(--wechat-green)' }}
               />
             </div>
           </div>

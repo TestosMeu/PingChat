@@ -282,6 +282,12 @@ export interface AiMoodAction {
   mood: string;
 }
 
+export interface AiRelationshipAction {
+  type: 'relationship';
+  delta: number;
+  label?: string;
+}
+
 export interface AiStickerAction {
   type: 'sticker';
   name: string;
@@ -321,6 +327,7 @@ export type AiParsedAction =
   | AiPhotoAction
   | AiStatusAction
   | AiMoodAction
+  | AiRelationshipAction
   | AiStickerAction
   | AiVisitSceneAction
   | AiLeaveSceneAction;
@@ -498,6 +505,21 @@ export function extractAiActions(rawText: string): {
     const mood = inner.replace(/\]+$/, '').trim().slice(0, 28);
     if (mood) {
       actions.push({ type: 'mood', mood });
+    }
+    return '';
+  });
+
+  // Match [[REL: +2 | Close Friend]] or [[RELATIONSHIP: -1 | Annoyed]]
+  const relRegex = /\[{1,2}\s*(?:REL|RELATIONSHIP|AFFINITY)\s*:\s*([\s\S]*?)(?:\]{1,2}|$)/gi;
+  cleaned = cleaned.replace(relRegex, (_match, inner: string) => {
+    const cleanInner = inner.replace(/\]+$/, '').trim();
+    const parts = cleanInner.split('|').map((s) => s.trim());
+    const numMatch = (parts[0] || '').match(/[+-]?\d+/);
+    const rawDelta = numMatch ? parseInt(numMatch[0], 10) : 0;
+    const delta = Math.max(-5, Math.min(5, rawDelta));
+    const label = (parts[1] || (!numMatch ? parts[0] : '') || '').trim().slice(0, 28) || undefined;
+    if (delta !== 0 || label) {
+      actions.push({ type: 'relationship', delta, label });
     }
     return '';
   });

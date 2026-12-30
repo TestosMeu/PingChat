@@ -1834,25 +1834,52 @@ export function ChatWindow({
 
                     <div className="field">
                       <label>Current Situation / Context</label>
-                      <button
-            type="button"
-            className="icon-btn"
-            title="Stickers"
-            onClick={() => setStickerTrayOpen((o) => !o)}
-          >
-            <Smile
-              size={19}
-              color={stickerTrayOpen ? 'var(--wechat-green)' : undefined}
-            />
-          </button>
-
-          <textarea
+                      <textarea
                         placeholder="e.g. Just finished work, texting from the subway..."
                         value={chat.chatScenario}
                         onChange={(e) => onUpdateChat({ chatScenario: e.target.value })}
                         style={{ minHeight: 68 }}
                       />
                     </div>
+
+                    <div className="field">
+                      <label>Author&apos;s Note (Tone / Scene Steering — injected near latest messages)</label>
+                      <textarea
+                        placeholder="e.g. Keep the tone playful and teasing; slowly build tension toward tonight's meetup..."
+                        value={chat.authorNote || ''}
+                        onChange={(e) => onUpdateChat({ authorNote: e.target.value })}
+                        style={{ minHeight: 60 }}
+                      />
+                    </div>
+
+                    {dmChar && (
+                      <div className="field">
+                        <label>
+                          Relationship with {dmChar.alias || dmChar.name}:{' '}
+                          <strong>
+                            {dmChar.relationshipLabel || 'Acquaintance'} (
+                            {dmChar.relationshipScore ?? 50}/100)
+                          </strong>
+                        </label>
+                        <div
+                          style={{
+                            height: 7,
+                            borderRadius: 99,
+                            background: 'var(--bg-input)',
+                            overflow: 'hidden',
+                          }}
+                        >
+                          <div
+                            style={{
+                              height: '100%',
+                              width: `${Math.max(0, Math.min(100, dmChar.relationshipScore ?? 50))}%`,
+                              background: 'var(--wechat-green)',
+                              transition: 'width 0.3s ease',
+                            }}
+                          />
+                        </div>
+                      </div>
+                    )}
 
                     <div className="field">
                       <label>
