@@ -682,7 +682,7 @@ export function buildConversationMessages(params: {
       )
     ) {
       hints.push(
-        `Reminder: To actually create a brand-new group chat in the app, you MUST append [[CREATE_GROUP: Group Name | Contact1, Contact2 | Optional first message]] at the very end of your reply. Available contacts: ${macros.available_contacts}.`,
+        `Reminder: To actually create a brand-new group chat in the app, you MUST append [[CREATE_GROUP: Group Name | Contact1, Contact2 | Optional first message]] at the very end of your reply. ONLY list contacts who belong in the group RIGHT NOW — strictly exclude anyone marked as "without X", "except X", "don't add X", "add X later", or the target of a surprise. Available contacts: ${macros.available_contacts}.`,
       );
     }
 

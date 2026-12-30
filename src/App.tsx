@@ -426,7 +426,8 @@ export default function App() {
         } else if (action.type === 'create_group' && cur.settings.behavior.allowAiCreateGroup) {
           const matchedIds = new Set<string>([actor.id]);
           for (const rawName of action.memberNames) {
-            const q = rawName.toLowerCase();
+            const q = rawName.trim().toLowerCase();
+            if (!q || /\b(not|except|without|no|sem|menos|tirando)\b/i.test(q)) continue;
             const found = cur.characters.find(
               (c) =>
                 c.name.toLowerCase() === q ||
@@ -437,20 +438,40 @@ export default function App() {
             if (found) matchedIds.add(found.id);
           }
 
-          const targetMemberIds = Array.from(matchedIds).sort();
-          const titleLower = action.title.trim().toLowerCase();
+          // Guardrail: exclude any character explicitly marked as excluded in the latest user request
+          // or in the group's own initialMessage (e.g. "without Gojo", "don't add Gojo", "surprise party for Gojo")
+          const sourceChat = stateRef.current.chats.find((c) => c.id === sourceChatId);
+          const lastUserText =
+            [...(sourceChat?.messages || [])]
+              .reverse()
+              .find((m) => m.senderId === 'user')?.content || '';
+          const exclusionScan = `${lastUserText}\n${action.initialMessage || ''}`;
+          for (const ch of cur.characters) {
+            if (ch.id === actor.id || !matchedIds.has(ch.id)) continue;
+            const namesToCheck = [ch.name, ch.alias]
+              .filter((n): n is string => Boolean(n && n.trim().length >= 2))
+              .map((n) => n.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+            const excluded = namesToCheck.some((esc) =>
+              new RegExp(
+                `(?:don'?t|do\\s+not|without|except|exclude|not\\s+including|leave\\s+out|no\\s+|sem\\s+(?:o|a)?\\s*|menos\\s+(?:o|a)?\\s*|n[aã]o\\s+(?:adiciona|coloca|bota|inclui)[a-z]*\\s+(?:o|a)?\\s*|surprise\\s+(?:party\\s+)?for\\s+|festa\\s+surpresa\\s+(?:pro|pra|para\\s+o|para\\s+a)\\s+|add\\s+${esc}\\s+later|coloca[r]?\\s+(?:o|a)?\\s*${esc}\\s+depois)[\\s\\S]{0,24}\\b${esc}\\b|\\b${esc}\\b[\\s\\S]{0,24}(?:later|depois|out\\s+of\\s+(?:the|this)\\s+group|not\\s+in\\s+(?:the|this)\\s+group|don'?t\\s+let\\s+(?:him|her|them)\\s+see)`,
+                'i',
+              ).test(exclusionScan),
+            );
+            if (excluded) {
+              matchedIds.delete(ch.id);
+            }
+          }
 
-          // Check if a group with the exact same members (or exact same title including this actor) already exists
+          const targetMemberIds = Array.from(matchedIds).sort();
+
+          // Only reuse an existing group if it has the EXACT same member set
+          // (so a secret group without someone doesn't accidentally reuse an older group that includes them)
           const existingGroup = stateRef.current.chats.find((c) => {
             if (c.type !== 'group') return false;
-            const sameMembers =
+            return (
               c.memberIds.length === targetMemberIds.length &&
-              [...c.memberIds].sort().every((id, idx) => id === targetMemberIds[idx]);
-            const sameTitleWithActor =
-              titleLower.length > 0 &&
-              c.title.trim().toLowerCase() === titleLower &&
-              c.memberIds.includes(actor.id);
-            return sameMembers || sameTitleWithActor;
+              [...c.memberIds].sort().every((id, idx) => id === targetMemberIds[idx])
+            );
           });
 
           const now = Date.now();
@@ -597,6 +618,8 @@ export default function App() {
             }
           }
         } else if (action.type === 'add_member' && cur.settings.behavior.allowAiCreateGroup) {
+          // Never immediately add someone in the same turn that just created a brand-new group
+          if (actions.some((a) => a.type === 'create_group')) continue;
           const actorGroups = stateRef.current.chats.filter(
             (c) => c.type === 'group' && c.memberIds.includes(actor.id),
           );
