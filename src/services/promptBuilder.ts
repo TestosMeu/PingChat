@@ -679,16 +679,47 @@ export function buildConversationMessages(params: {
       );
     }
 
-    if (
+    const explicitCreateGroup =
       behavior.allowAiCreateGroup &&
       allCharacters.length > 1 &&
       /\b(create|make|start|open|cria|criar|faz|fazer)\s+(a\s+|um\s+)?(new\s+|novo\s+)?group/i.test(
         recentText,
-      )
-    ) {
+      );
+
+    if (explicitCreateGroup) {
       hints.push(
         `Reminder: To actually create a brand-new group chat in the app, you MUST append [[CREATE_GROUP: Group Name | Contact1, Contact2 | Optional first message]] at the very end of your reply. ONLY list contacts who belong in the group RIGHT NOW — strictly exclude anyone marked as "without X", "except X", "don't add X", "add X later", or the target of a surprise. Available contacts: ${macros.available_contacts}.`,
       );
+    } else if (
+      !isGroup &&
+      behavior.allowAiCreateGroup &&
+      allCharacters.length > 1 &&
+      /\b(ask|tell|talk|text|message|help|call|invite|bring|check with|meet|together|with|pede|pedir|fala|chama|avisa|ajuda)\b/i.test(
+        recentText,
+      )
+    ) {
+      // Detect if the user mentioned other contacts in a DM (e.g. "ask Urara to help you, Shinji too")
+      // so the character knows they can organically pull them into a group chat right now!
+      const mentionedOthers = allCharacters.filter((c) => {
+        if (c.id === character.id) return false;
+        const tokens = [
+          c.name,
+          ...c.name.split(/\s+/),
+          c.alias || '',
+          ...(c.alias || '').split(/\s+/),
+        ]
+          .map((t) => t.replace(/[^\w\u00C0-\u024F]/g, '').trim())
+          .filter((t) => t.length >= 3);
+        return tokens.some((t) =>
+          new RegExp(`\\b${t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(recentText),
+        );
+      });
+      if (mentionedOthers.length > 0) {
+        const names = mentionedOthers.map((c) => c.name).join(', ');
+        hints.push(
+          `Optional: You can actually reach out to ${names} right now by starting a group chat with them (and ${macros.user})—just append [[CREATE_GROUP: Short Group Name | ${names} | Your opening message to them]] at the very end of your reply (or [[SEND_GROUP: Existing Group Name | message]] if a group with them already exists).`,
+        );
+      }
     }
 
     if (

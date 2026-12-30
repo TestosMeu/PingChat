@@ -420,9 +420,18 @@ export function extractAiActions(rawText: string): {
     return '';
   });
 
-  // Match [[PHOTO: description]]
+  // Match [[PHOTO: description]] and inline "[Photo sent]: description" slips
   const photoRegex = /\[{1,2}\s*(?:PHOTO|IMAGE|PIC|SELFIE)\s*:\s*([\s\S]*?)(?:\]{1,2}|$)/gi;
   cleaned = cleaned.replace(photoRegex, (_match, inner: string) => {
+    const description = inner.replace(/\]+$/, '').trim();
+    if (description) {
+      actions.push({ type: 'photo', description });
+    }
+    return '';
+  });
+  const photoSentRegex =
+    /\[{1,2}\s*(?:PHOTO|IMAGE|PIC|SELFIE)\s+SENT\s*\]{1,2}\s*[:\-–—]\s*([^\n]+)/gi;
+  cleaned = cleaned.replace(photoSentRegex, (_match, inner: string) => {
     const description = inner.replace(/\]+$/, '').trim();
     if (description) {
       actions.push({ type: 'photo', description });
