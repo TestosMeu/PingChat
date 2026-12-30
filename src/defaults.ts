@@ -194,7 +194,7 @@ export const DEFAULT_BEHAVIOR: BehaviorSettings = {
   bubbleDelayMaxMs: 2100,
   idleReactionEnabled: false,
   idleBackgroundChats: true,
-  idleReactionSeconds: 45,
+  idleReactionSeconds: 105,
   idleMaxNudges: 2,
   autonomousWindowHours: 2,
   reactToEmojiEnabled: true,

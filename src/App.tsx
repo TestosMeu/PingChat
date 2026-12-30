@@ -86,7 +86,7 @@ function computeEffectiveIdleSeconds(
 
   // ~18 chars/sec (~215 WPM comfortable phone reading speed), capped at +90s
   const readingBufferSec = Math.min(90, Math.round(unreadCharCount / 18));
-  const secondNudgeFactor = trailingIdleCount > 0 ? 1.35 : 1;
+  const secondNudgeFactor = trailingIdleCount > 0 ? 2.75 : 1;
   return Math.round((baseSeconds + readingBufferSec) * secondNudgeFactor);
 }
 
@@ -104,9 +104,9 @@ function shouldConsiderIdleForMessage(lastMsg: ChatMessage): boolean {
   ) {
     return false;
   }
-  // Questions or direct prompts have higher chance of a follow-up (~75%); statements only ~35%
+  // Questions or direct hooks have a moderate chance (~45%); plain statements are rare (~15%)
   const hasQuestion = text.includes('?');
-  const probability = hasQuestion ? 0.75 : 0.35;
+  const probability = hasQuestion ? 0.45 : 0.15;
   return Math.random() < probability;
 }
 
@@ -171,6 +171,7 @@ export default function App() {
   const moodRefreshCounterRef = useRef<Record<string, number>>({});
   const idleNudgeCountRef = useRef<Record<string, number>>({});
   const idleCheckedMsgIdRef = useRef<Record<string, string>>({});
+  const lastGlobalIdleAtRef = useRef<number>(0);
   const pendingUserMsgsRef = useRef<Record<string, ChatMessage[]>>({});
   const lastPromptBuiltAtRef = useRef<Record<string, number>>({});
   const triggerReplyRef = useRef<
@@ -1498,6 +1499,9 @@ export default function App() {
       // Avoid competing with any active LLM generation on local GPU
       if (Object.keys(abortControllersRef.current).length > 0) return;
 
+      // Global cross-chat cooldown (2.5 min) so multiple chats never nag at the same time
+      if (Date.now() - lastGlobalIdleAtRef.current < 150_000) return;
+
       const activeId = activeChatIdRef.current;
       const now = Date.now();
       const maxRecentAgeSec = 6 * 3600; // Only recent chats (within 6h) send background follow-ups
@@ -1549,6 +1553,7 @@ export default function App() {
 
       const chosen = candidates[0];
       const isUserTypingHere = chosen.chat.id === activeId && userTypingChatIdRef.current === chosen.chat.id;
+      lastGlobalIdleAtRef.current = Date.now();
       idleNudgeCountRef.current[chosen.chat.id] =
         (idleNudgeCountRef.current[chosen.chat.id] || 0) + 1;
       triggerReply(chosen.chat.id, 'idle_reaction', {
