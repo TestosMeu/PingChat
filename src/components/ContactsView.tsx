@@ -129,13 +129,23 @@ export function ContactsView({
                   presence={computeCharacterPresence(card)}
                 />
                 <div className="chat-row-body">
-                  <div className="chat-row-name">
-                    <span>{card.alias || card.name}</span>
-                    {card.alias && (
-                      <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>({card.name})</span>
-                    )}
+                  <div className="chat-row-name" style={{ gap: 6 }}>
+                    <span
+                      style={{
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                        minWidth: 0,
+                      }}
+                    >
+                      {card.alias || card.name}
+                    </span>
                     {moodMeta && (
-                      <span className="mood-badge">
+                      <span
+                        className="mood-badge"
+                        style={{ flexShrink: 0 }}
+                        title={`${moodMeta.emoji} ${moodMeta.label}`}
+                      >
                         {moodMeta.emoji} {moodMeta.label}
                       </span>
                     )}
