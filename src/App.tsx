@@ -908,7 +908,7 @@ export default function App() {
             const visibleRaw = accumulated
               .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '')
               .replace(
-                /\[{1,2}\s*(?:SEND_DM|PRIVATE_DM|DM|SEND_GROUP|CREATE_GROUP|ADD_MEMBER|ADD_TO_GROUP|REMOVE_MEMBER|KICK_MEMBER|KICK|REACT|VOICE|AUDIO|PHOTO|IMAGE|PIC|SELFIE|STATUS|MOOD|STICKER|SKIP)[\s\S]*$/i,
+                /\[{1,2}\s*(?:SEND_DM|PRIVATE_DM|DM|SEND_GROUP|CREATE_GROUP|ADD_MEMBER|ADD_TO_GROUP|REMOVE_MEMBER|KICK_MEMBER|KICK|REACT|VOICE|AUDIO|PHOTO|IMAGE|PIC|SELFIE|STATUS|MOOD|STICKER|SKIP(?:PING|PED)?)[\s\S]*$/i,
                 '',
               )
               .trim();

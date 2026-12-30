@@ -481,7 +481,9 @@ export function isIdleSkipResponse(rawText: string): boolean {
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
     .trim();
   if (!cleaned) return true;
-  return /^\[{1,2}\s*(?:SKIP|NO_REPLY|SILENCE|NONE|WAIT)\s*\]{1,2}\.?$/i.test(cleaned);
+  return /^\[{1,2}\s*(?:SKIP(?:PING|PED)?|NO_REPLY|SILENCE|NONE|WAIT)\s*\]{1,2}(?:\s*[—\-–:].*)?\.?$/i.test(
+    cleaned,
+  );
 }
 
 export function parseNaturalMediaBubble(bubbleText: string): {
@@ -529,6 +531,15 @@ export function cleanAndSplitBubbles(
 
   // Strip reasoning blocks if a model emits <think>...</think>
   text = text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+
+  // Strip leaked [[SKIP]] / [[SKIPPING]] tags and any trailing meta-explanation on that line/paragraph
+  text = text
+    .replace(
+      /(?:^|\n+)\s*\[{1,2}\s*(?:SKIP(?:PING|PED)?|NO_REPLY|SILENCE|NONE)\s*\]{1,2}[^\n]*(?:\n|$)/gi,
+      '\n',
+    )
+    .replace(/\[{1,2}\s*(?:SKIP(?:PING|PED)?|NO_REPLY|SILENCE|NONE)\s*\]{1,2}[\s\S]*$/gi, '')
+    .trim();
 
   // Split by configured delimiter first (when default '|||' is used, also accept '||' slips from quantized models)
   const escDelim = delimiter.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
