@@ -169,6 +169,19 @@ export default function App() {
   const idleCheckedMsgIdRef = useRef<Record<string, string>>({});
   const pendingUserMsgsRef = useRef<Record<string, ChatMessage[]>>({});
   const lastPromptBuiltAtRef = useRef<Record<string, number>>({});
+  const triggerReplyRef = useRef<
+    | ((
+        chatId: string,
+        mode?:
+          | 'normal'
+          | 'first_mes_adapter'
+          | 'idle_reaction'
+          | 'emoji_reaction'
+          | 'living_world'
+          | 'continue',
+      ) => Promise<void>)
+    | null
+  >(null);
 
   const showToast = useCallback((text: string, chatId?: string) => {
     const next = { text, chatId };
@@ -468,6 +481,17 @@ export default function App() {
                   existingGroup.id,
                 );
               }
+              if (
+                existingGroup.memberIds.length > 1 &&
+                cur.settings.behavior.autoReplyEnabled
+              ) {
+                const targetId = existingGroup.id;
+                window.setTimeout(() => {
+                  if (!abortControllersRef.current[targetId]) {
+                    triggerReplyRef.current?.(targetId, 'normal');
+                  }
+                }, 1600);
+              }
             }
           } else {
             const newGroupId = createId('group');
@@ -506,6 +530,18 @@ export default function App() {
               `${actor.alias || actor.name} created group "${action.title}" — tap to open`,
               newGroupId,
             );
+
+            if (
+              initialMessages.length > 0 &&
+              targetMemberIds.length > 1 &&
+              cur.settings.behavior.autoReplyEnabled
+            ) {
+              window.setTimeout(() => {
+                if (!abortControllersRef.current[newGroupId]) {
+                  triggerReplyRef.current?.(newGroupId, 'normal');
+                }
+              }, 1800);
+            }
           }
         } else if (action.type === 'send_group') {
           const q = action.groupTitle.trim().toLowerCase();
@@ -550,6 +586,14 @@ export default function App() {
                 `${actor.alias || actor.name} (${targetGroup.title}): ${preview}`,
                 targetGroup.id,
               );
+            }
+            if (targetGroup.memberIds.length > 1 && cur.settings.behavior.autoReplyEnabled) {
+              const targetId = targetGroup.id;
+              window.setTimeout(() => {
+                if (!abortControllersRef.current[targetId]) {
+                  triggerReplyRef.current?.(targetId, 'normal');
+                }
+              }, 1600);
             }
           }
         } else if (action.type === 'add_member' && cur.settings.behavior.allowAiCreateGroup) {
@@ -615,6 +659,13 @@ export default function App() {
                 `${actor.alias || actor.name} added ${addedNames} to "${targetGroup.title}"`,
                 tgId,
               );
+              if (cur.settings.behavior.autoReplyEnabled) {
+                window.setTimeout(() => {
+                  if (!abortControllersRef.current[tgId]) {
+                    triggerReplyRef.current?.(tgId, 'normal');
+                  }
+                }, 1800);
+              }
             }
           }
         } else if (action.type === 'remove_member' && cur.settings.behavior.allowAiCreateGroup) {
@@ -1380,6 +1431,7 @@ export default function App() {
     },
     [runCharacterTurn, showToast, summarizeChatMemory],
   );
+  triggerReplyRef.current = triggerReply;
 
   // Schedule auto-reply after user sends message(s)
   const scheduleAutoReply = useCallback(
