@@ -731,6 +731,9 @@ export function cleanAndSplitBubbles(
       part = part.slice(1, -1).trim();
     }
 
+    // Clamp runaway quantized emoji spam (e.g. 80x 👋 in a row -> max 3)
+    part = part.replace(/([\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}])(?:\s*\1){3,}/gu, '$1$1$1');
+
     // Skip divider-only bubbles like "---" or "***"
     if (/^[-_*—–\s]{2,}$/.test(part)) continue;
 

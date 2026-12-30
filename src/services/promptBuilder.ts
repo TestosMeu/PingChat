@@ -1257,8 +1257,8 @@ export function detectCrossChatIntent(params: {
       combined,
     );
   const aiPhoneSendCue =
-    /\b(hits?\s+send|taps?\s+send|press(?:es)?\s+send|hit\s+send|sends?\s+(?:it|the\s+message|a\s+text|a\s+message)|texting|types?\s+out|phone\s+in\s+hand|drops?\s+(?:her|his|their)\s+phone)\b|→|->/i.test(
-      aiText,
+    /\b(hits?\s+send|taps?\s+send|press(?:es)?\s+send|hit\s+send|sends?\s+(?:it|the\s+message|a\s+text|a\s+message)|texting|types?\s+out|phone\s+in\s+hand|drops?\s+(?:her|his|their)\s+phone|stop\s+texting\s+me|goodbye|we'?re\s+done|break(?:ing)?\s+up|dump(?:ing)?)\b|→|->|\*\*[^*\n]{2,30}&\s*[^*\n]{2,30}\*\*/i.test(
+      combined,
     );
 
   if (mentionsDmWord || aiPhoneSendCue) {
