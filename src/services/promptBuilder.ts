@@ -1253,30 +1253,31 @@ export function detectCrossChatIntent(params: {
   }
 
   const mentionsDmWord =
-    /\b(dm|pm|pv|private|privately|text me|message me|in private|no privado|chama no privado|dm'd|dmed)\b/i.test(
+    /\b(dm|pm|pv|private|privately|text me|message me|in private|no privado|chama no privado|dm'd|dmed)\b|私聊|私信/i.test(
       combined,
     );
-  if (mentionsDmWord) {
+  const aiPhoneSendCue =
+    /\b(hits?\s+send|taps?\s+send|press(?:es)?\s+send|hit\s+send|sends?\s+(?:it|the\s+message|a\s+text|a\s+message)|texting|types?\s+out|phone\s+in\s+hand|drops?\s+(?:her|his|their)\s+phone)\b|→|->/i.test(
+      aiText,
+    );
+
+  if (mentionsDmWord || aiPhoneSendCue) {
     const asksToDmUser =
       /\b(dm\s+me|pm\s+me|text\s+me|message\s+me|me\s+chama\s+no\s+privado|dm'd\s+you|dmed\s+you|sent\s+you\s+a\s+dm)\b/i.test(
         combined,
       );
-    const mentionsOtherCharNearDm =
+    const mentionsOtherChar =
       otherCharacterNames.length > 0 &&
       otherCharacterNames.some((n) => {
         const token = n.trim().split(/\s+/)[0];
         if (!token || token.length < 3) return false;
-        const esc = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        return new RegExp(
-          `(?:dm|pm|pv|private|privately|text|message|fala|manda)[\\s\\S]{0,28}\\b${esc}\\b|\\b${esc}\\b[\\s\\S]{0,28}(?:dm|pm|pv|private|privately|no privado)`,
-          'i',
-        ).test(combined);
+        return matchesNameInText(aiText, token) || matchesNameInText(userText, token);
       });
 
-    if (mentionsOtherCharNearDm && !asksToDmUser && allowAiCreateGroup) {
+    if (mentionsOtherChar && !asksToDmUser && allowAiCreateGroup) {
       return 'dm_char';
     }
-    if ((isGroup || isScene) && allowAiSideDm) {
+    if ((isGroup || isScene) && allowAiSideDm && mentionsDmWord) {
       return 'send_dm';
     }
   }
