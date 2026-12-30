@@ -2011,6 +2011,12 @@ export default function App() {
               setSummarizingChats({});
               updateState((prev) => ({
                 ...prev,
+                characters: prev.characters.map((ch) => ({
+                  ...ch,
+                  mood: '',
+                  statusText: '',
+                  presence: 'online',
+                })),
                 chats: prev.chats.map((c) => ({
                   ...c,
                   messages: [],
@@ -2020,7 +2026,7 @@ export default function App() {
                   unmutedRecently: false,
                 })),
               }));
-              showToast('All chats reset.');
+              showToast('All chats, memories & character states reset.');
             }}
           />
         ) : activeChat ? (
@@ -2119,7 +2125,37 @@ export default function App() {
             }}
             onOpenForward={(msg) => setForwardingMessage(msg)}
             onUpdateChat={(patch) => updateChatById(activeChat.id, (c) => ({ ...c, ...patch }))}
-            onClearChat={() => updateChatById(activeChat.id, (c) => ({ ...c, messages: [] }))}
+            onClearChat={() => {
+              const cid = activeChat.id;
+              stopGeneration(cid);
+              idleNudgeCountRef.current[cid] = 0;
+              delete idleCheckedMsgIdRef.current[cid];
+              delete pendingUserMsgsRef.current[cid];
+              updateState((prev) => ({
+                ...prev,
+                characters:
+                  activeChat.type === 'dm'
+                    ? prev.characters.map((ch) =>
+                        activeChat.memberIds.includes(ch.id)
+                          ? { ...ch, mood: '', statusText: '', presence: 'online' }
+                          : ch,
+                      )
+                    : prev.characters,
+                chats: prev.chats.map((c) =>
+                  c.id === cid
+                    ? {
+                        ...c,
+                        messages: [],
+                        chatMemory: '',
+                        lastSummarizedCount: 0,
+                        unreadCount: 0,
+                        unmutedRecently: false,
+                      }
+                    : c,
+                ),
+              }));
+              showToast('Chat messages & memory cleared.');
+            }}
             onDeleteChat={() => {
               stopGeneration(activeChat.id);
               updateState((prev) => ({
