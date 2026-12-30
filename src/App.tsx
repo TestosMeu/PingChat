@@ -1444,9 +1444,21 @@ export default function App() {
         delete pendingUserMsgsRef.current[chatId];
 
         if (unseen.length > 0 && stateRef.current.settings.behavior.autoReplyEnabled) {
-          window.setTimeout(() => {
-            triggerReply(chatId, 'normal', { unseenUserMessages: unseen });
-          }, 550);
+          if (userTypingChatIdRef.current === chatId) {
+            // User is actively typing another follow-up bubble — wait for them to finish
+            pendingUserMsgsRef.current[chatId] = unseen;
+            window.setTimeout(() => {
+              if (userTypingChatIdRef.current !== chatId && !abortControllersRef.current[chatId]) {
+                const carry = pendingUserMsgsRef.current[chatId] || unseen;
+                delete pendingUserMsgsRef.current[chatId];
+                triggerReply(chatId, 'normal', { unseenUserMessages: carry });
+              }
+            }, 1400);
+          } else {
+            window.setTimeout(() => {
+              triggerReply(chatId, 'normal', { unseenUserMessages: unseen });
+            }, 750);
+          }
         } else {
           // Trigger silent rolling memory summary in background if threshold reached
           if (stateRef.current.settings.behavior.autoSummarizeEnabled) {
@@ -1461,9 +1473,10 @@ export default function App() {
   );
   triggerReplyRef.current = triggerReply;
 
-  // Schedule auto-reply after user sends message(s)
+  // Mini-sleeper: waits a few seconds after user sends a message so they can chain multiple bubbles,
+  // and holds off generating while the user is actively typing text (not merely focused on the box).
   const scheduleAutoReply = useCallback(
-    (chatId: string) => {
+    (chatId: string, delayOverrideMs?: number) => {
       const behavior = stateRef.current.settings.behavior;
       if (!behavior.autoReplyEnabled) return;
 
@@ -1471,18 +1484,20 @@ export default function App() {
         window.clearTimeout(autoReplyTimersRef.current[chatId]);
       }
 
+      const waitMs =
+        delayOverrideMs !== undefined
+          ? delayOverrideMs
+          : Math.max(1200, behavior.autoReplyDelayMs);
+
       autoReplyTimersRef.current[chatId] = window.setTimeout(() => {
         delete autoReplyTimersRef.current[chatId];
-        // If user doesn't allow interrupting while typing, postpone briefly if they are still typing
-        if (
-          !stateRef.current.settings.behavior.allowInterruptWhileTyping &&
-          userTypingChatIdRef.current === chatId
-        ) {
-          scheduleAutoReply(chatId);
+        // Hold off while the user is actively typing another message in this chat
+        if (userTypingChatIdRef.current === chatId) {
+          scheduleAutoReply(chatId, 900);
           return;
         }
         triggerReply(chatId, 'normal');
-      }, Math.max(400, behavior.autoReplyDelayMs));
+      }, waitMs);
     },
     [triggerReply],
   );

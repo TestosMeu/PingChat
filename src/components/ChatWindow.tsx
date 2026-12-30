@@ -283,14 +283,14 @@ export function ChatWindow({
   const handleDraftChange = (val: string) => {
     setDraft(val);
 
-    // Notify parent about user typing activity (stays active for 4s after last keystroke while draft is non-empty)
+    // Notify parent about active typing ONLY when actually typing non-empty text (never just focusing the box)
     const hasText = val.trim().length > 0;
     onUserTypingChange(hasText);
     if (typingTimeoutRef.current) window.clearTimeout(typingTimeoutRef.current);
     if (hasText) {
       typingTimeoutRef.current = window.setTimeout(() => {
         onUserTypingChange(false);
-      }, 4000);
+      }, 3500);
     }
 
     // Detect @mention trigger in group chats
@@ -347,6 +347,10 @@ export function ChatWindow({
     setDraft('');
     setReplyTo(null);
     setMentionQuery(null);
+    if (typingTimeoutRef.current) {
+      window.clearTimeout(typingTimeoutRef.current);
+      typingTimeoutRef.current = null;
+    }
     onUserTypingChange(false);
     if (inputRef.current) {
       inputRef.current.style.height = '38px';
