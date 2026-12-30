@@ -314,9 +314,11 @@ export function extractAiActions(rawText: string): {
   let cleaned = rawText;
 
   // Match [[CREATE_GROUP: title | member1, member2 | optional first message]]
-  // Tolerates single or double brackets, and truncated closing brackets at end of output
-  const createGroupRegex = /\[{1,2}\s*CREATE_GROUP\s*:\s*([\s\S]*?)(?:\]{1,2}|$)/gi;
-  cleaned = cleaned.replace(createGroupRegex, (_match, inner: string) => {
+  // Tolerates spaces/underscores ("CREATES GROUP", "NEW GROUP"), single/double brackets,
+  // and if the opening message is written as a trailing bubble right after the tag, captures it too.
+  const createGroupRegex =
+    /\[{1,2}\s*(?:CREATE[SD]?[\s_]+GROUP|NEW[\s_]+GROUP)\s*:\s*([\s\S]*?)(?:\]{1,2}|$)/gi;
+  cleaned = cleaned.replace(createGroupRegex, (fullMatch, inner: string, offset: number, fullStr: string) => {
     const cleanInner = inner.replace(/\]+$/, '').trim();
     const parts = cleanInner.split('|').map((s) => s.trim());
     const title = parts[0] || '';
@@ -324,7 +326,21 @@ export function extractAiActions(rawText: string): {
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
-    const initialMessage = parts.slice(2).join('|').trim() || undefined;
+    let initialMessage = parts.slice(2).join('|').trim() || undefined;
+
+    // If no 3rd pipe segment was provided, check if the model wrote the group's opening message
+    // immediately after the tag (as the final text after ||| or newline)
+    if (!initialMessage) {
+      const after = fullStr.slice(offset + fullMatch.length).trim();
+      const trailingClean = after
+        .replace(/^\|{2,}\s*/, '')
+        .replace(/\[{1,2}[\s\S]*?\]{1,2}/g, '')
+        .trim();
+      if (trailingClean && offset > 0) {
+        initialMessage = trailingClean;
+      }
+    }
+
     if (title || memberNames.length > 0) {
       actions.push({
         type: 'create_group',
@@ -333,11 +349,18 @@ export function extractAiActions(rawText: string): {
         initialMessage,
       });
     }
+    // If we captured the trailing text as initialMessage, strip it from the DM reply too
+    if (!parts[2] && initialMessage) {
+      return '__STRIP_AFTER_CREATE_GROUP__';
+    }
     return '';
   });
+  if (cleaned.includes('__STRIP_AFTER_CREATE_GROUP__')) {
+    cleaned = cleaned.split('__STRIP_AFTER_CREATE_GROUP__')[0];
+  }
 
   // Match [[SEND_GROUP: Group Name | message]]
-  const sendGroupRegex = /\[{1,2}\s*SEND_GROUP\s*:\s*([\s\S]*?)(?:\]{1,2}|$)/gi;
+  const sendGroupRegex = /\[{1,2}\s*SEND[S]?[\s_]+GROUP\s*:\s*([\s\S]*?)(?:\]{1,2}|$)/gi;
   cleaned = cleaned.replace(sendGroupRegex, (_match, inner: string) => {
     const cleanInner = inner.replace(/\]+$/, '').trim();
     const parts = cleanInner.split('|').map((s) => s.trim());
@@ -354,7 +377,8 @@ export function extractAiActions(rawText: string): {
   });
 
   // Match [[ADD_MEMBER: Contact1, Contact2]] or [[ADD_MEMBER: Group Name | Contact1, Contact2]]
-  const addMemberRegex = /\[{1,2}\s*(?:ADD_MEMBER|ADD_TO_GROUP)\s*:\s*([\s\S]*?)(?:\]{1,2}|$)/gi;
+  const addMemberRegex =
+    /\[{1,2}\s*(?:ADD[S]?[\s_]+MEMBER[S]?|ADD[S]?[\s_]+TO[\s_]+GROUP)\s*:\s*([\s\S]*?)(?:\]{1,2}|$)/gi;
   cleaned = cleaned.replace(addMemberRegex, (_match, inner: string) => {
     const cleanInner = inner.replace(/\]+$/, '').trim();
     const parts = cleanInner.split('|').map((s) => s.trim());
@@ -376,7 +400,7 @@ export function extractAiActions(rawText: string): {
 
   // Match [[REMOVE_MEMBER: Contact1]] or [[REMOVE_MEMBER: Group Name | Contact1]]
   const removeMemberRegex =
-    /\[{1,2}\s*(?:REMOVE_MEMBER|KICK_MEMBER|KICK)\s*:\s*([\s\S]*?)(?:\]{1,2}|$)/gi;
+    /\[{1,2}\s*(?:REMOVE[SD]?[\s_]+MEMBER[S]?|KICK[S]?[\s_]+MEMBER[S]?|KICK)\s*:\s*([\s\S]*?)(?:\]{1,2}|$)/gi;
   cleaned = cleaned.replace(removeMemberRegex, (_match, inner: string) => {
     const cleanInner = inner.replace(/\]+$/, '').trim();
     const parts = cleanInner.split('|').map((s) => s.trim());
