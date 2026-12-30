@@ -1,4 +1,8 @@
 <p align="center">
+  <b>English</b> &nbsp;|&nbsp; <a href="README_ZH.md">简体中文</a>
+</p>
+
+<p align="center">
   <img src="public/icon.svg" width="76" alt="PingChat Logo" />
 </p>
 

@@ -48,6 +48,10 @@ function matchLorebookEntries(params: {
     const hits = entry.keywords.some((kw) => {
       const cleanKw = kw.trim();
       if (cleanKw.length < 2) return false;
+      // Non-ASCII / CJK keywords cannot use JS ASCII \b word boundaries
+      if (/[^\x00-\x7F]/.test(cleanKw)) {
+        return scanText.toLowerCase().includes(cleanKw.toLowerCase());
+      }
       const escaped = cleanKw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       return new RegExp(`\\b${escaped}\\b`, 'i').test(scanText);
     });
@@ -776,7 +780,7 @@ If ${macros.char} actually sends a message on their phone during this scene, app
     if (
       isGroup &&
       (behavior.allowAiSideDm || behavior.allowAiCreateGroup) &&
-      /\b(dm|pm|pv|private|privately|text me|message me|in private|no privado|chama no privado)\b/i.test(
+      /\b(dm|pm|pv|private|privately|text me|message me|in private|no privado|chama no privado)\b|私聊|私信/i.test(
         recentText,
       )
     ) {
@@ -816,7 +820,7 @@ If ${macros.char} actually sends a message on their phone during this scene, app
       !isGroup &&
       macros.existing_groups &&
       macros.existing_groups !== '(None yet)' &&
-      /\b(group|grupo|gc)\b/i.test(recentText)
+      /\b(group|grupo|gc)\b|群聊|群里|发群/i.test(recentText)
     ) {
       hints.push(
         `Reminder: Merely saying "done" or "*typing*" here in the DM will NOT send anything to the group. To actually post a message in an existing group right now, you MUST append [[SEND_GROUP: Exact Group Name | your actual message]] at the very end of your reply. Your existing groups: ${macros.existing_groups}.`,
@@ -826,7 +830,7 @@ If ${macros.char} actually sends a message on their phone during this scene, app
     const explicitCreateGroup =
       behavior.allowAiCreateGroup &&
       allCharacters.length > 1 &&
-      /\b(create|make|start|open|cria|criar|faz|fazer)\s+(a\s+|um\s+)?(new\s+|novo\s+)?group/i.test(
+      /\b(create|make|start|open|cria|criar|faz|fazer)\s+(a\s+|um\s+)?(new\s+|novo\s+)?group|拉群|建群|建个群/i.test(
         recentText,
       );
 
@@ -869,7 +873,7 @@ If ${macros.char} actually sends a message on their phone during this scene, app
 
     if (
       behavior.allowAiCreateGroup &&
-      /\b(office|come over|drop by|stop by|visit|in person|knock on|head over|swing by|see you in person|escrit[oó]rio|vem aqui|passa aqui|pessoalmente)\b/i.test(
+      /\b(office|come over|drop by|stop by|visit|in person|knock on|head over|swing by|see you in person|escrit[oó]rio|vem aqui|passa aqui|pessoalmente)\b|办公室|过来找我|来我这|面对面/i.test(
         recentText,
       )
     ) {
@@ -912,7 +916,7 @@ If ${macros.char} actually sends a message on their phone during this scene, app
 
     if (
       behavior.richMediaEnabled &&
-      /\b(voice\s*(?:message|note|memo|clip)?|audio|record\s+your\s+voice|áudio|manda\s+audio|manda\s+um\s+audio)\b/i.test(
+      /\b(voice\s*(?:message|note|memo|clip)?|audio|record\s+your\s+voice|áudio|manda\s+audio|manda\s+um\s+audio)\b|语音|发语音/i.test(
         recentText,
       )
     ) {
@@ -963,7 +967,7 @@ If ${macros.char} actually sends a message on their phone during this scene, app
     if (
       behavior.richMediaEnabled &&
       stickers.length > 0 &&
-      (lastNonSystem?.kind === 'sticker' || /\b(sticker|figurinha)\b/i.test(recentText))
+      (lastNonSystem?.kind === 'sticker' || /\b(sticker|figurinha)\b|表情包|贴纸/i.test(recentText))
     ) {
       hints.push(
         `Reminder: Plain emojis and "[Sticker sent]" text are NOT stickers. To actually send a sticker image, append [[STICKER: exact_name]] at the end of your reply. Pick the one that best fits YOUR own mood and personality — do NOT just copy the exact same sticker someone else just sent. Available stickers: ${macros.available_stickers}.`,
@@ -1057,16 +1061,25 @@ If ${macros.char} actually sends a message on their phone during this scene, app
   return normalizeAlternatingMessages([{ role: 'system', content: systemContent }, ...history]);
 }
 
+function matchesNameInText(text: string, name: string): boolean {
+  const clean = name.trim();
+  if (!clean) return false;
+  if (/[^\x00-\x7F]/.test(clean)) {
+    return text.toLowerCase().includes(clean.toLowerCase());
+  }
+  return new RegExp(`\\b${clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(text);
+}
+
 function isDirectlyAddressed(msg: ChatMessage | undefined, char: CharacterCard): boolean {
   if (!msg) return true;
   const lower = msg.content.toLowerCase();
-  if (/(?:^|\s)@all\b/i.test(msg.content)) return true;
+  if (/(?:^|\s)@all\b|@所有人/i.test(msg.content)) return true;
   const nameLower = char.name.toLowerCase();
   const aliasLower = (char.alias || '').toLowerCase();
   return (
     lower.includes(`@${nameLower}`) ||
     (aliasLower.length > 0 && lower.includes(`@${aliasLower}`)) ||
-    new RegExp(`\\b${nameLower.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(msg.content)
+    matchesNameInText(msg.content, char.name)
   );
 }
 
@@ -1102,7 +1115,7 @@ export function pickGroupSpeakerQueue(params: {
       if (
         lower.includes(`@${nameLower}`) ||
         (aliasLower && lower.includes(`@${aliasLower}`)) ||
-        new RegExp(`\\b${nameLower.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(lastMessage.content)
+        matchesNameInText(lastMessage.content, m.name)
       ) {
         if (m.id !== lastMessage.senderId && !mentioned.some((x) => x.id === m.id)) {
           mentioned.push(m);

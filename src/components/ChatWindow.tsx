@@ -39,8 +39,8 @@ function renderTextWithMentions(
   allCharacters: CharacterCard[],
   onStartDm: (characterId: string) => void,
 ) {
-  // Parse **bold**, *bold* (WhatsApp style), and clickable @mentions
-  const tokenRegex = /(\*\*[^*]+\*\*|\*[^*\n]+\*|@[\w\u00C0-\u024F]+)/g;
+  // Parse **bold**, *bold* (WhatsApp style), and clickable @mentions (including CJK / accented names)
+  const tokenRegex = /(\*\*[^*]+\*\*|\*[^*\n]+\*|@[\w\u00C0-\u024F\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF]+)/g;
   const parts = text.split(tokenRegex);
   return parts.map((part, idx) => {
     if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {

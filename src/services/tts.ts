@@ -20,6 +20,12 @@ export const EDGE_NEURAL_VOICES: VoiceOption[] = [
   { id: 'en-US-GuyNeural', label: 'Guy (US · Friendly Male)' },
   { id: 'en-US-ChristopherNeural', label: 'Christopher (US · Deep Male)' },
   { id: 'en-GB-RyanNeural', label: 'Ryan (UK · Male)' },
+  { id: 'zh-CN-XiaoxiaoNeural', label: '晓晓 Xiaoxiao (中文 · 温暖自然女声)' },
+  { id: 'zh-CN-XiaoyiNeural', label: '晓伊 Xiaoyi (中文 · 活泼少女声)' },
+  { id: 'zh-CN-YunxiNeural', label: '云希 Yunxi (中文 · 阳光男声)' },
+  { id: 'zh-CN-YunyangNeural', label: '云扬 Yunyang (中文 · 沉稳男声)' },
+  { id: 'ja-JP-NanamiNeural', label: 'Nanami (日本語 · Natural Female)' },
+  { id: 'ja-JP-KeitaNeural', label: 'Keita (日本語 · Natural Male)' },
 ];
 
 export const DEFAULT_EDGE_VOICE = 'en-US-AvaMultilingualNeural';
