@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { MessageCircle, Settings, Users } from 'lucide-react';
+import { Layers, MessageCircle, Settings, Users } from 'lucide-react';
 import { Avatar } from './components/Avatar';
 import { ChatList } from './components/ChatList';
 import { ChatWindow } from './components/ChatWindow';
 import { ContactsView } from './components/ContactsView';
 import { CharacterEditorModal, CreateGroupModal, ForwardModal } from './components/Modals';
+import { SessionsView } from './components/SessionsView';
 import { SettingsView } from './components/SettingsView';
 import { createDefaultState } from './defaults';
 import {
@@ -37,10 +38,12 @@ import type {
   AppSettings,
   AppState,
   CharacterCard,
+  CharacterLiveState,
   ChatMessage,
   ChatSession,
   LoreEntry,
   MainTab,
+  RpSession,
   StickerItem,
   UserPersona,
 } from './types';
@@ -108,6 +111,54 @@ function shouldConsiderIdleForMessage(lastMsg: ChatMessage): boolean {
   const hasQuestion = text.includes('?');
   const probability = hasQuestion ? 0.45 : 0.15;
   return Math.random() < probability;
+}
+
+function captureCharacterStates(
+  characters: CharacterCard[],
+): Record<string, CharacterLiveState> {
+  const out: Record<string, CharacterLiveState> = {};
+  for (const ch of characters) {
+    if (ch.mood || ch.statusText || (ch.presence && ch.presence !== 'online')) {
+      out[ch.id] = {
+        mood: ch.mood || '',
+        statusText: ch.statusText || '',
+        presence: ch.presence || 'online',
+      };
+    }
+  }
+  return out;
+}
+
+function getActiveSession(s: AppState): RpSession | undefined {
+  if (!s.sessions || s.sessions.length === 0) return undefined;
+  return s.sessions.find((sess) => sess.id === s.activeSessionId) || s.sessions[0];
+}
+
+function getSessionCharacters(s: AppState): CharacterCard[] {
+  const activeSess = getActiveSession(s);
+  if (!activeSess || activeSess.characterIds.length === 0) return s.characters;
+  const set = new Set(activeSess.characterIds);
+  return s.characters.filter((c) => set.has(c.id));
+}
+
+function syncActiveSessionIntoState(s: AppState): AppState {
+  if (!s.sessions || s.sessions.length === 0) return s;
+  const activeId = s.activeSessionId || s.sessions[0].id;
+  const charStates = captureCharacterStates(s.characters);
+  return {
+    ...s,
+    sessions: s.sessions.map((sess) =>
+      sess.id === activeId
+        ? {
+            ...sess,
+            chats: s.chats,
+            characterStates: charStates,
+            activePersonaId: s.settings.activePersonaId,
+            updatedAt: s.updatedAt || Date.now(),
+          }
+        : sess,
+    ),
+  };
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
@@ -223,11 +274,11 @@ export default function App() {
     document.documentElement.setAttribute('data-theme', state.settings.theme);
   }, [state.settings.theme]);
 
-  // Debounced save to server/localStorage
+  // Debounced save to server/localStorage (always keeps active session synced with live chats & moods)
   useEffect(() => {
     if (!hydrated) return;
     const t = window.setTimeout(() => {
-      saveAppState(state);
+      saveAppState(syncActiveSessionIntoState(state));
     }, 320);
     return () => window.clearTimeout(t);
   }, [state, hydrated]);
@@ -881,7 +932,7 @@ export default function App() {
         prompts: cur.settings.prompts,
         behavior: cur.settings.behavior,
         allMembers: members,
-        allCharacters: cur.characters,
+        allCharacters: getSessionCharacters(cur),
         allChats: stateRef.current.chats,
         lorebook: cur.lorebook,
         stickers: cur.stickers,
@@ -1743,10 +1794,22 @@ export default function App() {
       }
 
       if (imported.length > 0) {
-        updateState((prev) => ({
-          ...prev,
-          characters: [...imported, ...prev.characters],
-        }));
+        const importedIds = imported.map((c) => c.id);
+        updateState((prev) => {
+          const activeSessId = prev.activeSessionId || prev.sessions?.[0]?.id;
+          return {
+            ...prev,
+            characters: [...imported, ...prev.characters],
+            sessions: prev.sessions?.map((s) =>
+              s.id === activeSessId
+                ? {
+                    ...s,
+                    characterIds: Array.from(new Set([...s.characterIds, ...importedIds])),
+                  }
+                : s,
+            ),
+          };
+        });
         showToast(
           imported.length === 1
             ? `Imported "${imported[0].name}"`
@@ -1863,6 +1926,224 @@ export default function App() {
     userTypingChatIdRef.current = typing ? activeChatIdRef.current : null;
   }, []);
 
+  const stopAllActiveActivity = useCallback(() => {
+    Object.values(abortControllersRef.current).forEach((ctrl) => ctrl.abort());
+    abortControllersRef.current = {};
+    Object.values(autoReplyTimersRef.current).forEach((id) => window.clearTimeout(id));
+    autoReplyTimersRef.current = {};
+    Object.values(emojiTimersRef.current).forEach((id) => window.clearTimeout(id));
+    emojiTimersRef.current = {};
+    summarizingRef.current = {};
+    moodRefreshCounterRef.current = {};
+    idleNudgeCountRef.current = {};
+    idleCheckedMsgIdRef.current = {};
+    pendingUserMsgsRef.current = {};
+    lastPromptBuiltAtRef.current = {};
+    userTypingChatIdRef.current = null;
+    setTypingCharByChat({});
+    setStreamingByChat({});
+    setGeneratingChats({});
+    setSummarizingChats({});
+    setPendingPrivateReply(null);
+  }, []);
+
+  const handleSwitchSession = useCallback(
+    (targetSessionId: string) => {
+      stopAllActiveActivity();
+      const targetName =
+        stateRef.current.sessions?.find((s) => s.id === targetSessionId)?.name || 'Session';
+      updateState((prev) => {
+        const synced = syncActiveSessionIntoState(prev);
+        const target = synced.sessions?.find((s) => s.id === targetSessionId);
+        if (!target) return synced;
+        const savedStates = target.characterStates || {};
+        const restoredChars = synced.characters.map((ch) => {
+          const st = savedStates[ch.id];
+          return {
+            ...ch,
+            mood: st?.mood || '',
+            statusText: st?.statusText || '',
+            presence: st?.presence || 'online',
+          };
+        });
+        const nextPersonaId =
+          target.activePersonaId && synced.personas.some((p) => p.id === target.activePersonaId)
+            ? target.activePersonaId
+            : synced.settings.activePersonaId;
+        return {
+          ...synced,
+          activeSessionId: target.id,
+          chats: target.chats || [],
+          characters: restoredChars,
+          settings: {
+            ...synced.settings,
+            activePersonaId: nextPersonaId,
+          },
+        };
+      });
+      setActiveChatId(null);
+      setActiveTab('chats');
+      showToast(`Active session: "${targetName}"`);
+    },
+    [showToast, stopAllActiveActivity, updateState],
+  );
+
+  const handleCreateSession = useCallback(
+    (data: {
+      name: string;
+      description: string;
+      characterIds: string[];
+      activePersonaId?: string;
+    }) => {
+      stopAllActiveActivity();
+      const now = Date.now();
+      const newSession: RpSession = {
+        id: createId('sess'),
+        name: data.name,
+        description: data.description,
+        characterIds: data.characterIds,
+        chats: [],
+        characterStates: {},
+        activePersonaId: data.activePersonaId,
+        createdAt: now,
+        updatedAt: now,
+      };
+      updateState((prev) => {
+        const synced = syncActiveSessionIntoState(prev);
+        const cleanChars = synced.characters.map((ch) => ({
+          ...ch,
+          mood: '',
+          statusText: '',
+          presence: 'online' as const,
+        }));
+        const nextPersonaId =
+          data.activePersonaId && synced.personas.some((p) => p.id === data.activePersonaId)
+            ? data.activePersonaId
+            : synced.settings.activePersonaId;
+        return {
+          ...synced,
+          sessions: [newSession, ...(synced.sessions || [])],
+          activeSessionId: newSession.id,
+          chats: [],
+          characters: cleanChars,
+          settings: {
+            ...synced.settings,
+            activePersonaId: nextPersonaId,
+          },
+        };
+      });
+      setActiveChatId(null);
+      setActiveTab('chats');
+      showToast(`Created & activated "${data.name}"`);
+    },
+    [showToast, stopAllActiveActivity, updateState],
+  );
+
+  const handleUpdateSession = useCallback(
+    (
+      sessionId: string,
+      patch: { name: string; description: string; characterIds: string[]; activePersonaId?: string },
+    ) => {
+      updateState((prev) => {
+        const synced = syncActiveSessionIntoState(prev);
+        const isCurrent = (synced.activeSessionId || synced.sessions?.[0]?.id) === sessionId;
+        return {
+          ...synced,
+          sessions: (synced.sessions || []).map((s) =>
+            s.id === sessionId
+              ? {
+                  ...s,
+                  name: patch.name,
+                  description: patch.description,
+                  characterIds: patch.characterIds,
+                  activePersonaId: patch.activePersonaId,
+                  updatedAt: Date.now(),
+                }
+              : s,
+          ),
+          ...(isCurrent &&
+          patch.activePersonaId &&
+          synced.personas.some((p) => p.id === patch.activePersonaId)
+            ? {
+                settings: {
+                  ...synced.settings,
+                  activePersonaId: patch.activePersonaId,
+                },
+              }
+            : {}),
+        };
+      });
+      showToast(`Updated "${patch.name}"`);
+    },
+    [showToast, updateState],
+  );
+
+  const handleDuplicateSession = useCallback(
+    (sessionId: string) => {
+      updateState((prev) => {
+        const synced = syncActiveSessionIntoState(prev);
+        const src = (synced.sessions || []).find((s) => s.id === sessionId);
+        if (!src) return synced;
+        const now = Date.now();
+        const clone: RpSession = {
+          ...JSON.parse(JSON.stringify(src)),
+          id: createId('sess'),
+          name: `${src.name} (Copy)`,
+          createdAt: now,
+          updatedAt: now,
+        };
+        return {
+          ...synced,
+          sessions: [...(synced.sessions || []), clone],
+        };
+      });
+      showToast('Session duplicated.');
+    },
+    [showToast, updateState],
+  );
+
+  const handleDeleteSession = useCallback(
+    (sessionId: string) => {
+      const curSessions = stateRef.current.sessions || [];
+      if (curSessions.length <= 1) return;
+      const isDeletingActive =
+        (stateRef.current.activeSessionId || curSessions[0]?.id) === sessionId;
+      if (isDeletingActive) {
+        stopAllActiveActivity();
+        setActiveChatId(null);
+      }
+      updateState((prev) => {
+        const synced = syncActiveSessionIntoState(prev);
+        const remaining = (synced.sessions || []).filter((s) => s.id !== sessionId);
+        if (remaining.length === 0) return synced;
+        if (!isDeletingActive) {
+          return { ...synced, sessions: remaining };
+        }
+        const fallback = remaining[0];
+        const savedStates = fallback.characterStates || {};
+        return {
+          ...synced,
+          sessions: remaining,
+          activeSessionId: fallback.id,
+          chats: fallback.chats || [],
+          characters: synced.characters.map((ch) => {
+            const st = savedStates[ch.id];
+            return {
+              ...ch,
+              mood: st?.mood || '',
+              statusText: st?.statusText || '',
+              presence: st?.presence || 'online',
+            };
+          }),
+        };
+      });
+      showToast('Session deleted.');
+    },
+    [showToast, stopAllActiveActivity, updateState],
+  );
+
+  const activeSession = getActiveSession(state);
+  const sessionCharacters = getSessionCharacters(state);
   const activeChat = state.chats.find((c) => c.id === activeChatId) || null;
   const totalUnread = state.chats.reduce((sum, c) => sum + c.unreadCount, 0);
   const activePersona =
@@ -1904,6 +2185,14 @@ export default function App() {
           <Users size={22} />
         </button>
 
+        <button
+          className={`rail-btn ${activeTab === 'sessions' ? 'active' : ''}`}
+          title={`Sessions (${activeSession?.name || 'Main'})`}
+          onClick={() => setActiveTab('sessions')}
+        >
+          <Layers size={21} />
+        </button>
+
         <div className="rail-spacer" />
 
         <button
@@ -1916,12 +2205,12 @@ export default function App() {
       </aside>
 
       {/* SIDEBAR COLUMN (Chats / Contacts) */}
-      {activeTab !== 'me' && (
+      {activeTab !== 'me' && activeTab !== 'sessions' && (
         <section className="sidebar-panel">
           {activeTab === 'chats' ? (
             <ChatList
               chats={state.chats}
-              characters={state.characters}
+              characters={sessionCharacters}
               activeChatId={activeChatId}
               activeUserName={activePersona?.name || 'You'}
               typingByChat={typingNamesByChat}
@@ -1962,7 +2251,7 @@ export default function App() {
             />
           ) : (
             <ContactsView
-              characters={state.characters}
+              characters={sessionCharacters}
               onImportCards={handleImportCards}
               onOpenNewContact={() => setEditingCharacter('new')}
               onEditContact={(card) => setEditingCharacter(card)}
@@ -1974,8 +2263,22 @@ export default function App() {
       )}
 
       {/* MAIN CONTENT PANEL */}
-      <main className={`main-panel ${activeTab !== 'me' ? 'chat-pane' : ''}`}>
-        {activeTab === 'me' ? (
+      <main className={`main-panel ${activeTab !== 'me' && activeTab !== 'sessions' ? 'chat-pane' : ''}`}>
+        {activeTab === 'sessions' ? (
+          <SessionsView
+            sessions={state.sessions || []}
+            activeSessionId={activeSession?.id || ''}
+            activeChatsCount={state.chats.length}
+            activeMessagesCount={state.chats.reduce((acc, c) => acc + c.messages.length, 0)}
+            allCharacters={state.characters}
+            personas={state.personas}
+            onSwitchSession={handleSwitchSession}
+            onCreateSession={handleCreateSession}
+            onUpdateSession={handleUpdateSession}
+            onDuplicateSession={handleDuplicateSession}
+            onDeleteSession={handleDeleteSession}
+          />
+        ) : activeTab === 'me' ? (
           <SettingsView
             state={state}
             koboldStatus={koboldStatus}
@@ -2013,7 +2316,7 @@ export default function App() {
               }))
             }
             onExportBackup={() => {
-              exportStateAsJsonFile(state);
+              exportStateAsJsonFile(syncActiveSessionIntoState(state));
               showToast('Backup exported.');
             }}
             onImportBackup={async (file) => {
@@ -2067,7 +2370,7 @@ export default function App() {
           <ChatWindow
             chat={activeChat}
             globalWallpaper={state.settings.wallpaper}
-            allCharacters={state.characters}
+            allCharacters={sessionCharacters}
             stickers={state.stickers}
             onAddSticker={(item) =>
               updateState((prev) => ({
@@ -2287,6 +2590,14 @@ export default function App() {
         </button>
 
         <button
+          className={`mobile-tab-btn ${activeTab === 'sessions' ? 'active' : ''}`}
+          onClick={() => setActiveTab('sessions')}
+        >
+          <Layers size={21} />
+          <span>Sessions</span>
+        </button>
+
+        <button
           className={`mobile-tab-btn ${activeTab === 'me' ? 'active' : ''}`}
           onClick={() => setActiveTab('me')}
         >
@@ -2298,7 +2609,7 @@ export default function App() {
       {/* MODALS */}
       {createGroupOpen && (
         <CreateGroupModal
-          characters={state.characters}
+          characters={sessionCharacters}
           onClose={() => setCreateGroupOpen(false)}
           onCreate={handleCreateGroup}
         />
@@ -2312,11 +2623,24 @@ export default function App() {
           onSave={(card) => {
             updateState((prev) => {
               const exists = prev.characters.some((c) => c.id === card.id);
+              const activeSessId = prev.activeSessionId || prev.sessions?.[0]?.id;
               return {
                 ...prev,
                 characters: exists
                   ? prev.characters.map((c) => (c.id === card.id ? card : c))
                   : [card, ...prev.characters],
+                ...(exists
+                  ? {}
+                  : {
+                      sessions: prev.sessions?.map((s) =>
+                        s.id === activeSessId
+                          ? {
+                              ...s,
+                              characterIds: Array.from(new Set([...s.characterIds, card.id])),
+                            }
+                          : s,
+                      ),
+                    }),
               };
             });
             showToast(`Saved "${card.alias || card.name}"`);

@@ -20,15 +20,49 @@ function mergeWithDefaults(parsed: Partial<AppState> | null | undefined): AppSta
   const personas =
     Array.isArray(parsed.personas) && parsed.personas.length > 0 ? parsed.personas : base.personas;
 
+  const characters = Array.isArray(parsed.characters) ? parsed.characters : [];
+  const chats = Array.isArray(parsed.chats) ? parsed.chats : [];
+  const now = typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now();
+
+  const activePersonaId =
+    parsed.settings?.activePersonaId && personas.some((p) => p.id === parsed.settings?.activePersonaId)
+      ? parsed.settings.activePersonaId
+      : personas[0].id;
+
+  // Migrate or normalize RP Sessions (preserves all existing chats in "Main Session" on first load)
+  let sessions = Array.isArray(parsed.sessions) && parsed.sessions.length > 0 ? parsed.sessions : null;
+  let activeSessionId = parsed.activeSessionId;
+
+  if (!sessions) {
+    sessions = [
+      {
+        id: 'session-default',
+        name: 'Main Session',
+        description: 'Default workspace',
+        characterIds: characters.map((c) => c.id),
+        chats,
+        activePersonaId,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ];
+    activeSessionId = 'session-default';
+  } else if (!activeSessionId || !sessions.some((s) => s.id === activeSessionId)) {
+    activeSessionId = sessions[0].id;
+  }
+
   return {
     version: 1,
-    updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
-    characters: Array.isArray(parsed.characters) ? parsed.characters : [],
+    updatedAt: now,
+    characters,
     personas,
-    chats: Array.isArray(parsed.chats) ? parsed.chats : [],
+    chats,
+    sessions,
+    activeSessionId,
     lorebook: Array.isArray(parsed.lorebook) ? parsed.lorebook : [],
     stickers: Array.isArray(parsed.stickers) ? parsed.stickers : [],
     settings: {
+      ...(parsed.settings ?? {}),
       theme: parsed.settings?.theme === 'light' ? 'light' : 'dark',
       koboldUrl: typeof parsed.settings?.koboldUrl === 'string' && parsed.settings.koboldUrl.trim()
         ? parsed.settings.koboldUrl.trim()
@@ -37,10 +71,7 @@ function mergeWithDefaults(parsed: Partial<AppState> | null | undefined): AppSta
         parsed.settings?.activePresetId && presets.some((p) => p.id === parsed.settings?.activePresetId)
           ? parsed.settings.activePresetId
           : presets[0].id,
-      activePersonaId:
-        parsed.settings?.activePersonaId && personas.some((p) => p.id === parsed.settings?.activePersonaId)
-          ? parsed.settings.activePersonaId
-          : personas[0].id,
+      activePersonaId,
       presets,
       prompts: {
         ...DEFAULT_PROMPTS,

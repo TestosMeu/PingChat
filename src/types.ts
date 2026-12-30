@@ -1,6 +1,6 @@
 export type ThemeMode = 'dark' | 'light';
 
-export type MainTab = 'chats' | 'contacts' | 'me';
+export type MainTab = 'chats' | 'contacts' | 'sessions' | 'me';
 
 export interface CharacterCard {
   id: string;
@@ -252,12 +252,36 @@ export interface AppSettings {
   behavior: BehaviorSettings;
 }
 
+export interface CharacterLiveState {
+  mood?: string;
+  statusText?: string;
+  presence?: 'online' | 'busy' | 'away';
+}
+
+export interface RpSession {
+  id: string;
+  name: string;
+  description?: string;
+  /** Character IDs enabled in this session (empty = all characters in library) */
+  characterIds: string[];
+  /** Isolated DMs and group chats belonging to this session */
+  chats: ChatSession[];
+  /** Per-character saved mood/status/presence for this session */
+  characterStates?: Record<string, CharacterLiveState>;
+  /** Optional persona remembered for this session */
+  activePersonaId?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface AppState {
   version: number;
   updatedAt: number;
   characters: CharacterCard[];
   personas: UserPersona[];
   chats: ChatSession[];
+  sessions?: RpSession[];
+  activeSessionId?: string;
   lorebook: LoreEntry[];
   stickers: StickerItem[];
   settings: AppSettings;
