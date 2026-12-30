@@ -22,15 +22,15 @@ import {
 } from './services/kobold';
 import {
   buildConversationMessages,
-  buildCrossChatActionMessages,
   buildMemorySummaryMessages,
   buildMomentCommentMessages,
   buildMomentPostMessages,
   buildMoodStatusMessages,
+  buildUnifiedActionRouterMessages,
   computeBubbleTypingDelay,
-  detectCrossChatIntent,
   isGroupTopicHot,
   pickGroupSpeakerQueue,
+  shouldRunActionRouter,
 } from './services/promptBuilder';
 import {
   exportStateAsJsonFile,
@@ -271,6 +271,17 @@ export default function App() {
   const autoReplyTimersRef = useRef<Record<string, number>>({});
   const emojiTimersRef = useRef<Record<string, number>>({});
   const abortControllersRef = useRef<Record<string, AbortController>>({});
+  const backgroundGenChatIdsRef = useRef<Set<string>>(new Set());
+  const abortBackgroundGenerations = useCallback((exceptChatId?: string) => {
+    for (const bgChatId of Array.from(backgroundGenChatIdsRef.current)) {
+      if (bgChatId === exceptChatId) continue;
+      const ctrl = abortControllersRef.current[bgChatId];
+      if (ctrl) {
+        ctrl.abort();
+      }
+      backgroundGenChatIdsRef.current.delete(bgChatId);
+    }
+  }, []);
   const summarizingRef = useRef<Record<string, boolean>>({});
   const moodRefreshCounterRef = useRef<Record<string, number>>({});
   const idleNudgeCountRef = useRef<Record<string, number>>({});
@@ -1358,6 +1369,7 @@ export default function App() {
         allMembers: members,
         allCharacters: getSessionCharacters(cur),
         allChats: stateRef.current.chats,
+        moments: cur.moments,
         lorebook: cur.lorebook,
         stickers: cur.stickers,
         contextMessages: preset.contextMessages,
@@ -1568,8 +1580,8 @@ export default function App() {
         executeAiActions(actions, character, chatId);
       }
       if (!hadCrossChatAction && mode === 'normal') {
-        // Fallback Action Dispatcher for quantized models (e.g. IQ2_M) that agreed in prose
-        // to send a group message, side-DM, or add/remove a group member but forgot to emit the tag.
+        // Unified Post-Turn Action Router (temp 0.15): cleanly routes any cross-chat/world intent
+        // (DM_CHAR, SEND_DM, SEND_GROUP, CREATE_GROUP, ADD/REMOVE_MEMBER, VISIT) without competing regexes.
         const latestChat = stateRef.current.chats.find((c) => c.id === chatId);
         if (latestChat) {
           const actorGroups = stateRef.current.chats.filter(
@@ -1584,19 +1596,18 @@ export default function App() {
           const sceneNames = stateRef.current.chats
             .filter((c) => c.type === 'scene')
             .map((c) => c.title);
-          const intent = detectCrossChatIntent({
-            isGroup: latestChat.type === 'group',
-            isScene: latestChat.type === 'scene',
-            userText: lastUserMsg?.content || '',
-            aiText: cleanedText,
-            hasExistingGroups: actorGroups.length > 0,
-            allowAiSideDm: cur.settings.behavior.allowAiSideDm,
-            allowAiCreateGroup: cur.settings.behavior.allowAiCreateGroup,
-            otherCharacterNames: otherCharNames,
-            sceneNames: latestChat.type === 'scene' ? [] : sceneNames,
-          });
 
-          if (intent) {
+          if (
+            shouldRunActionRouter({
+              chatType: latestChat.type,
+              userText: lastUserMsg?.content || '',
+              aiText: cleanedText,
+              otherCharacterNames: otherCharNames,
+              sceneNames,
+              allowAiSideDm: cur.settings.behavior.allowAiSideDm,
+              allowAiCreateGroup: cur.settings.behavior.allowAiCreateGroup,
+            })
+          ) {
             try {
               const existingGroupsText = actorGroups
                 .map((g) => {
@@ -1611,16 +1622,22 @@ export default function App() {
                 .filter((c) => c.id !== character.id)
                 .map((c) => c.name)
                 .join(', ');
+              const alreadyInSceneTitle = stateRef.current.chats.find(
+                (c) => c.type === 'scene' && c.memberIds.includes(character.id),
+              )?.title;
 
-              const actionPrompt = buildCrossChatActionMessages({
-                intent,
+              const actionPrompt = buildUnifiedActionRouterMessages({
+                chatType: latestChat.type,
+                currentTitle: latestChat.title,
                 character,
                 persona,
                 recentMessages: latestChat.messages,
                 existingGroupsText,
                 availableContactsText,
-                currentGroupTitle: latestChat.type === 'group' ? latestChat.title : undefined,
                 availableScenesText: sceneNames.join(', ') || 'Office',
+                alreadyInSceneTitle,
+                allowAiSideDm: cur.settings.behavior.allowAiSideDm,
+                allowAiCreateGroup: cur.settings.behavior.allowAiCreateGroup,
               });
 
               const actionRaw = await generateChatCompletion({
@@ -1630,8 +1647,8 @@ export default function App() {
                 messages: actionPrompt,
                 preset: {
                   ...preset,
-                  temperature: 0.25,
-                  max_tokens: 140,
+                  temperature: 0.15,
+                  max_tokens: 150,
                   stopSequences: [],
                 },
                 signal,
@@ -1642,7 +1659,7 @@ export default function App() {
                 executeAiActions(dispatched, character, chatId);
               }
             } catch {
-              // Ignore dispatcher errors or aborts silently
+              // Ignore router errors or aborts silently
             }
           }
         }
@@ -1830,8 +1847,21 @@ export default function App() {
         return;
       }
 
+      const isBackgroundGen =
+        mode === 'living_world' ||
+        mode === 'idle_reaction' ||
+        (chat.type === 'char_dm' && activeChatIdRef.current !== chatId);
+
+      // GPU Priority Yield: user-facing turns immediately preempt background Living World / Idle / Spy DM jobs
+      if (!isBackgroundGen) {
+        abortBackgroundGenerations(chatId);
+      }
+
       const ctrl = new AbortController();
       abortControllersRef.current[chatId] = ctrl;
+      if (isBackgroundGen) {
+        backgroundGenChatIdsRef.current.add(chatId);
+      }
       setGeneratingChats((prev) => ({ ...prev, [chatId]: true }));
 
       try {
@@ -1975,6 +2005,7 @@ export default function App() {
         }
       } finally {
         delete abortControllersRef.current[chatId];
+        backgroundGenChatIdsRef.current.delete(chatId);
         setTypingCharByChat((prev) => ({ ...prev, [chatId]: null }));
         setStreamingByChat((prev) => ({ ...prev, [chatId]: null }));
         setGeneratingChats((prev) => ({ ...prev, [chatId]: false }));
@@ -2011,7 +2042,7 @@ export default function App() {
         }
       }
     },
-    [runCharacterTurn, showToast, summarizeChatMemory],
+    [abortBackgroundGenerations, runCharacterTurn, showToast, summarizeChatMemory],
   );
   triggerReplyRef.current = triggerReply;
 
@@ -2220,6 +2251,7 @@ export default function App() {
       media?: { kind: 'voice' | 'photo' | 'sticker'; durationSec?: number; photoDataUrl?: string },
     ) => {
       unlockAudio();
+      abortBackgroundGenerations(chatId);
       const cur = stateRef.current;
       const chat = cur.chats.find((c) => c.id === chatId);
       if (!chat) return;
