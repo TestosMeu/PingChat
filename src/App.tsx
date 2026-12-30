@@ -1771,6 +1771,36 @@ export default function App() {
                 showToast('Invalid backup JSON file.');
               }
             }}
+            onResetAllChats={() => {
+              Object.values(abortControllersRef.current).forEach((ctrl) => ctrl.abort());
+              abortControllersRef.current = {};
+              Object.values(autoReplyTimersRef.current).forEach((id) => window.clearTimeout(id));
+              autoReplyTimersRef.current = {};
+              Object.values(emojiTimersRef.current).forEach((id) => window.clearTimeout(id));
+              emojiTimersRef.current = {};
+              summarizingRef.current = {};
+              moodRefreshCounterRef.current = {};
+              idleNudgeCountRef.current = {};
+              idleCheckedMsgIdRef.current = {};
+              pendingUserMsgsRef.current = {};
+              lastPromptBuiltAtRef.current = {};
+              setTypingCharByChat({});
+              setStreamingByChat({});
+              setGeneratingChats({});
+              setSummarizingChats({});
+              updateState((prev) => ({
+                ...prev,
+                chats: prev.chats.map((c) => ({
+                  ...c,
+                  messages: [],
+                  chatMemory: '',
+                  lastSummarizedCount: 0,
+                  unreadCount: 0,
+                  unmutedRecently: false,
+                })),
+              }));
+              showToast('All chats reset.');
+            }}
           />
         ) : activeChat ? (
           <ChatWindow

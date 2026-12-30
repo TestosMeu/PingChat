@@ -48,6 +48,7 @@ interface SettingsViewProps {
   onSaveStickers: (items: StickerItem[]) => void;
   onExportBackup: () => void;
   onImportBackup: (file: File) => void;
+  onResetAllChats: () => void;
 }
 
 type SettingsSection =
@@ -71,10 +72,12 @@ export function SettingsView({
   onSaveStickers,
   onExportBackup,
   onImportBackup,
+  onResetAllChats,
 }: SettingsViewProps) {
   const [section, setSection] = useState<SettingsSection>('profile');
   const [lanUrls, setLanUrls] = useState<string[]>([]);
   const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
+  const [confirmResetAll, setConfirmResetAll] = useState(false);
 
   const { settings, personas } = state;
   const activePreset =
@@ -1859,6 +1862,75 @@ export function SettingsView({
                 />
               </label>
             </div>
+
+            <details
+              style={{
+                marginTop: 22,
+                paddingTop: 14,
+                borderTop: '1px solid var(--border-subtle)',
+              }}
+              onToggle={(e) => {
+                if (!(e.currentTarget as HTMLDetailsElement).open) {
+                  setConfirmResetAll(false);
+                }
+              }}
+            >
+              <summary
+                style={{
+                  fontSize: 12,
+                  color: 'var(--text-muted)',
+                  cursor: 'pointer',
+                  userSelect: 'none',
+                }}
+              >
+                Advanced Reset
+              </summary>
+              <div
+                style={{
+                  marginTop: 12,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 12,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <p style={{ fontSize: 12, color: 'var(--text-secondary)', margin: 0 }}>
+                  Clear all messages &amp; memory across every current chat ({state.chats.length}).
+                  Contacts, personas, stickers, and settings stay intact.
+                </p>
+                {!confirmResetAll ? (
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm"
+                    disabled={state.chats.length === 0}
+                    onClick={() => setConfirmResetAll(true)}
+                  >
+                    <RotateCcw size={14} /> Reset All Chats
+                  </button>
+                ) : (
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => setConfirmResetAll(false)}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-sm"
+                      onClick={() => {
+                        onResetAllChats();
+                        setConfirmResetAll(false);
+                      }}
+                    >
+                      <Trash2 size={14} /> Confirm Reset
+                    </button>
+                  </div>
+                )}
+              </div>
+            </details>
           </div>
         )}
       </div>
