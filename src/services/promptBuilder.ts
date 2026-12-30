@@ -354,6 +354,7 @@ export function buildConversationMessages(params: {
   userIsTyping?: boolean;
   reactionContext?: { emoji: string; targetMessage: ChatMessage };
   unseenUserMessages?: ChatMessage[];
+  allowGroupSkip?: boolean;
 }): OpenAIMessage[] {
   const {
     chat,
@@ -372,6 +373,7 @@ export function buildConversationMessages(params: {
     userIsTyping,
     reactionContext,
     unseenUserMessages,
+    allowGroupSkip = false,
   } = params;
   const macros = buildMacros({
     character,
@@ -782,11 +784,12 @@ export function buildConversationMessages(params: {
 
     if (
       isGroup &&
+      allowGroupSkip &&
       allMembers.length > 1 &&
       !isDirectlyAddressed(recent[recent.length - 1], character)
     ) {
       hints.push(
-        `You were not directly addressed. Only reply if ${macros.char} would genuinely chime in on this topic; otherwise reply ONLY [[SKIP]] to stay quiet.`,
+        `Someone else already replied and you weren't directly tagged. Chime in naturally if ${macros.char} has a reaction, joke, or opinion on this; if it genuinely doesn't involve ${macros.char} at all, you may reply ONLY [[SKIP]] to stay quiet.`,
       );
     }
 
@@ -868,18 +871,18 @@ export function pickGroupSpeakerQueue(params: {
   const queue: CharacterCard[] = [...mentioned];
   const lastSenderId = lastMessage?.senderId;
 
-  // If specific member(s) were directly addressed, mostly let ONLY them reply
-  // (small organic chance of 1 bystander chiming in, higher in Lively Mode)
+  // If specific member(s) were directly addressed, prioritize them + optional organic bystander
   let targetCount: number;
   if (mentioned.length > 0) {
-    const bystanderChance = lively ? 0.65 : 0.3;
+    const bystanderChance = lively ? 0.7 : 0.45;
     const extra = Math.random() < bystanderChance ? 1 : 0;
     targetCount = Math.min(limit, mentioned.length + extra);
   } else if (lively) {
-    targetCount = Math.min(limit, Math.max(3, limit - (Math.random() < 0.35 ? 1 : 0)));
+    targetCount = Math.min(limit, Math.max(3, limit - (Math.random() < 0.3 ? 1 : 0)));
   } else {
-    // Open message to group: organically 1 or 2 respondents (instead of forcing everyone)
-    targetCount = Math.min(limit, Math.min(members.length, Math.random() < 0.55 ? 1 : 2));
+    // Open message to the group: lively 2-3 respondents (capped by group size & limit)
+    const openCount = members.length >= 3 && Math.random() < 0.45 ? 3 : 2;
+    targetCount = Math.min(limit, Math.min(members.length, openCount));
   }
 
   // Fill remaining slots allowing back-and-forth ping-pong while never picking the same speaker twice in a row

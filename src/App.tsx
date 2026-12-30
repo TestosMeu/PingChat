@@ -754,6 +754,7 @@ export default function App() {
       userIsTyping?: boolean;
       reactionContext?: { emoji: string; targetMessage: ChatMessage };
       unseenUserMessages?: ChatMessage[];
+      allowGroupSkip?: boolean;
       signal: AbortSignal;
     }): Promise<ChatMessage | null> => {
       const {
@@ -764,6 +765,7 @@ export default function App() {
         userIsTyping,
         reactionContext,
         unseenUserMessages,
+        allowGroupSkip = false,
         signal,
       } = params;
       const cur = stateRef.current;
@@ -810,6 +812,7 @@ export default function App() {
         userIsTyping,
         reactionContext,
         unseenUserMessages,
+        allowGroupSkip,
       });
 
       const useStreaming =
@@ -831,7 +834,7 @@ export default function App() {
             const visibleRaw = accumulated
               .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '')
               .replace(
-                /\[{1,2}\s*(?:SEND_DM|PRIVATE_DM|DM|SEND_GROUP|CREATE_GROUP|REACT|VOICE|AUDIO|PHOTO|IMAGE|PIC|SELFIE|STATUS|MOOD|STICKER|SKIP)[\s\S]*$/i,
+                /\[{1,2}\s*(?:SEND_DM|PRIVATE_DM|DM|SEND_GROUP|CREATE_GROUP|ADD_MEMBER|ADD_TO_GROUP|REMOVE_MEMBER|KICK_MEMBER|KICK|REACT|VOICE|AUDIO|PHOTO|IMAGE|PIC|SELFIE|STATUS|MOOD|STICKER|SKIP)[\s\S]*$/i,
                 '',
               )
               .trim();
@@ -869,9 +872,9 @@ export default function App() {
         });
       }
 
-      // Respect voluntary silence ([[SKIP]]) in idle, living_world, OR group chats where a member chooses not to chime in
+      // Respect voluntary silence ([[SKIP]]) in idle, living_world, OR optional bystander turns in groups
       if (
-        (isSilentPreflight || (chat.type === 'group' && mode === 'normal')) &&
+        (isSilentPreflight || (chat.type === 'group' && mode === 'normal' && allowGroupSkip)) &&
         isIdleSkipResponse(rawOutput)
       ) {
         if (mode === 'idle_reaction') {
@@ -1286,6 +1289,7 @@ export default function App() {
           });
 
           const spokenIds = new Set<string>();
+          let deliveredCount = 0;
           const hardExtensionCap = cur.settings.livelyMode
             ? Math.min(8, maxTurns + 3)
             : Math.min(6, maxTurns + 2);
@@ -1303,11 +1307,13 @@ export default function App() {
               userIsTyping: i === 0 ? options?.userIsTyping : undefined,
               reactionContext: i === 0 ? options?.reactionContext : undefined,
               unseenUserMessages: i === 0 ? options?.unseenUserMessages : undefined,
+              allowGroupSkip: i > 0 && deliveredCount > 0,
               signal: ctrl.signal,
             });
             spokenIds.add(speaker.id);
 
             if (!delivered) continue;
+            deliveredCount++;
 
             // If this speaker @mentioned another member who hasn't spoken yet, let them jump in next
             if (i + 1 < speakerQueue.length) {
