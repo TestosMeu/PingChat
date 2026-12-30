@@ -397,14 +397,16 @@ export function ChatWindow({
 
   const dmMood = dmChar ? getMoodMeta(dmChar.mood) : null;
   const subtitleText = typingCharacter
-    ? chat.type === 'group'
+    ? chat.type === 'group' || chat.type === 'char_dm'
       ? `${typingCharacter.alias || typingCharacter.name} is typing...`
       : 'typing...'
     : chat.type === 'group'
       ? `${members.length + 1} members`
-      : dmMood
-        ? `${dmMood.emoji} ${dmMood.label} · ${dmChar?.statusText?.trim() || 'Online'}`
-        : dmChar?.statusText?.trim() || 'Online';
+      : chat.type === 'char_dm'
+        ? 'Private DM · Observing'
+        : dmMood
+          ? `${dmMood.emoji} ${dmMood.label} · ${dmChar?.statusText?.trim() || 'Online'}`
+          : dmChar?.statusText?.trim() || 'Online';
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
@@ -759,7 +761,7 @@ export function ChatWindow({
                   </div>
 
                   <div className="msg-col">
-                    {chat.type === 'group' && !isUser && (
+                    {(chat.type === 'group' || chat.type === 'char_dm') && !isUser && (
                       <div className="msg-sender-label">
                         {senderChar?.alias || msg.senderName}
                       </div>
@@ -1123,7 +1125,38 @@ export function ChatWindow({
         <div ref={messagesEndRef} />
       </div>
 
-      {/* COMPOSER */}
+      {/* COMPOSER (or Read-Only Spy Bar for Character-to-Character DMs) */}
+      {chat.type === 'char_dm' ? (
+        <div
+          className="composer-wrap"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            padding: '10px 14px',
+          }}
+        >
+          <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+            👁️ Observing private chat between{' '}
+            <strong>{members.map((m) => m.alias || m.name).join(' & ')}</strong>
+          </span>
+          {isGenerating ? (
+            <button type="button" className="btn btn-danger btn-sm" onClick={onStopGeneration}>
+              <Square size={12} /> Stop
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => onTriggerReply('normal')}
+              title="Watch them continue this private conversation"
+            >
+              <Sparkles size={13} /> Watch Next
+            </button>
+          )}
+        </div>
+      ) : (
       <div className="composer-wrap">
         {mentionOptions.length > 0 && (
           <div className="mention-popup">
@@ -1452,6 +1485,7 @@ export function ChatWindow({
           </button>
         </div>
       </div>
+      )}
 
       {/* MESSAGE CONTEXT MENU */}
       {menuState && (

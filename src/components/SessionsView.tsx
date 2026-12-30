@@ -58,9 +58,7 @@ export function SessionsView({
     setEditorMode(sess);
     setNameDraft(sess.name);
     setDescDraft(sess.description || '');
-    setSelectedCharIds(
-      sess.characterIds.length > 0 ? sess.characterIds : allCharacters.map((c) => c.id),
-    );
+    setSelectedCharIds([...sess.characterIds]);
     setPersonaDraft(sess.activePersonaId || personas[0]?.id || '');
   };
 
@@ -114,10 +112,7 @@ export function SessionsView({
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           {sortedSessions.map((sess) => {
             const isActive = sess.id === activeSessionId;
-            const cast =
-              sess.characterIds.length > 0
-                ? allCharacters.filter((c) => sess.characterIds.includes(c.id))
-                : allCharacters;
+            const cast = allCharacters.filter((c) => sess.characterIds.includes(c.id));
             const chatCount = isActive ? activeChatsCount : sess.chats.length;
             const msgCount = isActive
               ? activeMessagesCount

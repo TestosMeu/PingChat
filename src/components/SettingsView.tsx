@@ -18,6 +18,7 @@ import {
 import { DEFAULT_PROMPTS } from '../defaults';
 import { fetchNetworkInfo } from '../services/storage';
 import { DEFAULT_EDGE_VOICE, playNeuralVoice } from '../services/tts';
+import { getLocalModeAddon } from '../utils/localAddon';
 import type {
   AppSettings,
   AppState,
@@ -78,6 +79,7 @@ export function SettingsView({
   const [lanUrls, setLanUrls] = useState<string[]>([]);
   const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
   const [confirmResetAll, setConfirmResetAll] = useState(false);
+  const localAddon = getLocalModeAddon();
 
   const { settings, personas } = state;
   const activePreset =
@@ -1817,7 +1819,23 @@ export function SettingsView({
               />
             </div>
 
-            <div className="field" style={{ marginBottom: 0 }}>
+            <div className="field">
+              <label>
+                In-Person / Real World System Prompt (used in Office &amp; World rooms — no phone
+                texting rules)
+              </label>
+              <textarea
+                style={{ minHeight: 165, fontFamily: 'monospace', fontSize: 12 }}
+                value={settings.prompts.inPersonSystemPrompt}
+                onChange={(e) =>
+                  onUpdateSettings({
+                    prompts: { ...settings.prompts, inPersonSystemPrompt: e.target.value },
+                  })
+                }
+              />
+            </div>
+
+            <div className="field" style={{ marginBottom: localAddon ? 14 : 0 }}>
               <label>
                 Long-Term Memory Summary Prompt (uses {"{{chat_memory}}"} &amp;{" "}
                 {"{{messages_to_summarize}}"})
@@ -1832,6 +1850,82 @@ export function SettingsView({
                 }
               />
             </div>
+
+            {localAddon && (
+              <>
+                <div className="field">
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      marginBottom: 6,
+                    }}
+                  >
+                    <label style={{ margin: 0 }}>
+                      {localAddon.label} — System Prompt (active only when toggled ON)
+                    </label>
+                    {settings.prompts.customModePrompt && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() =>
+                          onUpdateSettings({
+                            prompts: { ...settings.prompts, customModePrompt: '' },
+                          })
+                        }
+                      >
+                        <RotateCcw size={12} /> Reset
+                      </button>
+                    )}
+                  </div>
+                  <textarea
+                    style={{ minHeight: 125, fontFamily: 'monospace', fontSize: 12 }}
+                    value={settings.prompts.customModePrompt || localAddon.defaultSystemPrompt}
+                    onChange={(e) =>
+                      onUpdateSettings({
+                        prompts: { ...settings.prompts, customModePrompt: e.target.value },
+                      })
+                    }
+                  />
+                </div>
+
+                <div className="field" style={{ marginBottom: 0 }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      marginBottom: 6,
+                    }}
+                  >
+                    <label style={{ margin: 0 }}>{localAddon.label} — Recency Nudge</label>
+                    {settings.prompts.customModeHint && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() =>
+                          onUpdateSettings({
+                            prompts: { ...settings.prompts, customModeHint: '' },
+                          })
+                        }
+                      >
+                        <RotateCcw size={12} /> Reset
+                      </button>
+                    )}
+                  </div>
+                  <textarea
+                    style={{ minHeight: 70, fontFamily: 'monospace', fontSize: 12 }}
+                    value={settings.prompts.customModeHint || localAddon.recencyHint}
+                    onChange={(e) =>
+                      onUpdateSettings({
+                        prompts: { ...settings.prompts, customModeHint: e.target.value },
+                      })
+                    }
+                  />
+                </div>
+              </>
+            )}
           </div>
         )}
 

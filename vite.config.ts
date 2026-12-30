@@ -27,6 +27,68 @@ function localStateApiPlugin(): Plugin {
   return {
     name: 'rp-phone-local-state-api',
     configureServer(server) {
+      const sseClients = new Set<import('node:http').ServerResponse>();
+
+      const broadcastStateUpdate = (updatedAt: number, clientId: string) => {
+        const msg = `data: ${JSON.stringify({ updatedAt, clientId })}\n\n`;
+        for (const client of sseClients) {
+          try {
+            client.write(msg);
+          } catch {
+            sseClients.delete(client);
+          }
+        }
+      };
+
+      server.middlewares.use('/api/state/version', (req, res, next) => {
+        if (req.method !== 'GET') {
+          next();
+          return;
+        }
+        let updatedAt = 0;
+        try {
+          if (fs.existsSync(STATE_FILE)) {
+            const existing = JSON.parse(
+              fs.readFileSync(STATE_FILE, 'utf-8'),
+            ) as Record<string, unknown>;
+            if (typeof existing.updatedAt === 'number') updatedAt = existing.updatedAt;
+          }
+        } catch {
+          // ignore
+        }
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/json');
+        res.setHeader('Cache-Control', 'no-store');
+        res.end(JSON.stringify({ updatedAt }));
+      });
+
+      server.middlewares.use('/api/state/events', (req, res, next) => {
+        if (req.method !== 'GET') {
+          next();
+          return;
+        }
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream',
+          'Cache-Control': 'no-cache, no-transform',
+          Connection: 'keep-alive',
+          'X-Accel-Buffering': 'no',
+        });
+        res.write(': connected\n\n');
+        sseClients.add(res);
+        const ping = setInterval(() => {
+          try {
+            res.write(': ping\n\n');
+          } catch {
+            clearInterval(ping);
+            sseClients.delete(res);
+          }
+        }, 25_000);
+        req.on('close', () => {
+          clearInterval(ping);
+          sseClients.delete(res);
+        });
+      });
+
       server.middlewares.use('/api/network-info', (_req, res) => {
         const port = server.config.server.port ?? 5175;
         res.setHeader('Content-Type', 'application/json');
@@ -123,17 +185,59 @@ function localStateApiPlugin(): Plugin {
           req.on('end', () => {
             try {
               const body = Buffer.concat(chunks).toString('utf-8');
-              // Validate JSON before writing
-              JSON.parse(body);
+              const incoming = JSON.parse(body) as Record<string, unknown>;
               if (!fs.existsSync(DATA_DIR)) {
                 fs.mkdirSync(DATA_DIR, { recursive: true });
               }
+
+              // Optimistic concurrency control:
+              // Never let a stale device (e.g. background PC tab) overwrite newer messages saved by another device!
+              let existingTs = 0;
+              const baseVersionHeader = Number(req.headers['x-base-version'] || 0);
+              if (fs.existsSync(STATE_FILE)) {
+                try {
+                  const existing = JSON.parse(
+                    fs.readFileSync(STATE_FILE, 'utf-8'),
+                  ) as Record<string, unknown>;
+                  existingTs =
+                    typeof existing.updatedAt === 'number' ? existing.updatedAt : 0;
+
+                  if (existingTs > 0 && baseVersionHeader > 0 && baseVersionHeader < existingTs) {
+                    res.statusCode = 409;
+                    res.setHeader('Content-Type', 'application/json');
+                    res.end(
+                      JSON.stringify({ ok: false, conflict: true, updatedAt: existingTs }),
+                    );
+                    return;
+                  }
+
+                  if (
+                    Array.isArray(existing.sessions) &&
+                    existing.sessions.length > 0 &&
+                    !Array.isArray(incoming.sessions)
+                  ) {
+                    incoming.sessions = existing.sessions;
+                    if (existing.activeSessionId) {
+                      incoming.activeSessionId = existing.activeSessionId;
+                    }
+                  }
+                } catch {
+                  // Ignore parse errors on existing file
+                }
+              }
+
+              const serverTs = Math.max(Date.now(), existingTs + 1);
+              incoming.updatedAt = serverTs;
+              const finalPayload = JSON.stringify(incoming);
+
               const tmpFile = `${STATE_FILE}.tmp`;
-              fs.writeFileSync(tmpFile, body, 'utf-8');
+              fs.writeFileSync(tmpFile, finalPayload, 'utf-8');
               fs.renameSync(tmpFile, STATE_FILE);
+              const senderId = String(req.headers['x-client-id'] || '');
+              broadcastStateUpdate(serverTs, senderId);
               res.statusCode = 200;
               res.setHeader('Content-Type', 'application/json');
-              res.end(JSON.stringify({ ok: true }));
+              res.end(JSON.stringify({ ok: true, updatedAt: serverTs }));
             } catch (err) {
               res.statusCode = 400;
               res.setHeader('Content-Type', 'application/json');

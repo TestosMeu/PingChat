@@ -1,6 +1,6 @@
 export type ThemeMode = 'dark' | 'light';
 
-export type MainTab = 'chats' | 'contacts' | 'sessions' | 'me';
+export type MainTab = 'chats' | 'world' | 'contacts' | 'sessions' | 'me';
 
 export interface CharacterCard {
   id: string;
@@ -101,7 +101,7 @@ export interface StickerItem {
 
 export interface ChatSession {
   id: string;
-  type: 'dm' | 'group';
+  type: 'dm' | 'group' | 'char_dm' | 'scene';
   /** Display name (used for groups; DMs default to character alias/name) */
   title: string;
   avatar?: string;
@@ -163,6 +163,11 @@ export interface PromptTemplates {
   livingWorldDmPrompt: string;
   livingWorldGroupPrompt: string;
   memorySummaryPrompt: string;
+  /** System prompt used in Real World / In-Person scene rooms (e.g. Office) */
+  inPersonSystemPrompt: string;
+  /** Optional local addon prompt overrides */
+  customModePrompt?: string;
+  customModeHint?: string;
   /** Strip *actions* or (ooc) automatically if the model slips */
   stripRoleplayAsterisks: boolean;
 }
@@ -237,6 +242,8 @@ export interface AppSettings {
   doNotDisturb?: boolean;
   /** Temporary Lively Mode boost: more active group exchanges & faster autonomous chatter */
   livelyMode?: boolean;
+  /** Optional local mode toggle (only rendered if a local addon is installed) */
+  customModeEnabled?: boolean;
   /** Base URL for KoboldCpp or any OpenAI-compatible API (default '/kobold' via Vite proxy) */
   koboldUrl: string;
   /** Optional Bearer API key (leave blank for local KoboldCpp / Ollama / LM Studio) */

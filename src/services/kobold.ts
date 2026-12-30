@@ -244,6 +244,12 @@ export interface AiSideDmAction {
   content: string;
 }
 
+export interface AiCharDmAction {
+  type: 'dm_char';
+  targetName: string;
+  content: string;
+}
+
 export interface AiSendGroupAction {
   type: 'send_group';
   groupTitle: string;
@@ -281,6 +287,16 @@ export interface AiStickerAction {
   name: string;
 }
 
+export interface AiVisitSceneAction {
+  type: 'visit_scene';
+  location: string;
+  content?: string;
+}
+
+export interface AiLeaveSceneAction {
+  type: 'leave_scene';
+}
+
 export interface AiAddMemberAction {
   type: 'add_member';
   memberNames: string[];
@@ -296,6 +312,7 @@ export interface AiRemoveMemberAction {
 export type AiParsedAction =
   | AiCreateGroupAction
   | AiSideDmAction
+  | AiCharDmAction
   | AiSendGroupAction
   | AiAddMemberAction
   | AiRemoveMemberAction
@@ -304,7 +321,9 @@ export type AiParsedAction =
   | AiPhotoAction
   | AiStatusAction
   | AiMoodAction
-  | AiStickerAction;
+  | AiStickerAction
+  | AiVisitSceneAction
+  | AiLeaveSceneAction;
 
 export function extractAiActions(rawText: string): {
   cleanedText: string;
@@ -493,6 +512,61 @@ export function extractAiActions(rawText: string): {
     return '';
   });
 
+  // Match [[DM_CHAR: ContactName | private message to another character]]
+  const dmCharRegex =
+    /\[{1,2}\s*(?:DM[\s_]+CHAR(?:ACTER)?|TEXT[\s_]+CHAR(?:ACTER)?|MESSAGE[\s_]+CHAR(?:ACTER)?)\s*:\s*([\s\S]*?)(?:\]{1,2}|$)/gi;
+  cleaned = cleaned.replace(dmCharRegex, (_match, inner: string) => {
+    const cleanInner = inner.replace(/\]+$/, '').trim();
+    const parts = cleanInner.split('|').map((s) => s.trim());
+    const targetName = parts[0] || '';
+    const content = parts.slice(1).join('|').trim();
+    if (targetName && content) {
+      actions.push({
+        type: 'dm_char',
+        targetName,
+        content,
+      });
+    }
+    return '';
+  });
+
+  // Also catch natural LLM slip like "**Oli → Tokiko:** hey babe..." or "Oli -> Tokiko: ..."
+  const arrowDmRegex =
+    /(?:^|\n)\s*(?:\*{0,2})[^*\n:→>]{2,28}\s*(?:→|->)\s*([^*\n:]{2,28}?)\s*(?:\*{0,2})\s*:\s*([^\n]+)/g;
+  cleaned = cleaned.replace(arrowDmRegex, (_match, targetName: string, content: string) => {
+    const cleanTarget = targetName.replace(/\*+/g, '').trim();
+    const cleanContent = content.trim();
+    if (cleanTarget && cleanContent) {
+      actions.push({
+        type: 'dm_char',
+        targetName: cleanTarget,
+        content: cleanContent,
+      });
+    }
+    return '';
+  });
+
+  // Match [[VISIT: Office | optional entrance line]] or [[ENTER: Office | ...]]
+  const visitRegex =
+    /\[{1,2}\s*(?:VISIT(?:_SCENE)?|GO[\s_]+TO|ENTER(?:_ROOM)?|COME[\s_]+OVER)\s*:\s*([\s\S]*?)(?:\]{1,2}|$)/gi;
+  cleaned = cleaned.replace(visitRegex, (_match, inner: string) => {
+    const cleanInner = inner.replace(/\]+$/, '').trim();
+    const parts = cleanInner.split('|').map((s) => s.trim());
+    const location = parts[0] || 'Office';
+    const content = parts.slice(1).join('|').trim() || undefined;
+    if (location) {
+      actions.push({ type: 'visit_scene', location, content });
+    }
+    return '';
+  });
+
+  // Match [[LEAVE_SCENE]] / [[LEAVE_ROOM]]
+  const leaveRegex = /\[{1,2}\s*LEAVE(?:[\s_]+(?:SCENE|ROOM|OFFICE))?\s*\]{1,2}/gi;
+  cleaned = cleaned.replace(leaveRegex, () => {
+    actions.push({ type: 'leave_scene' });
+    return '';
+  });
+
   // Match [[SEND_DM: private message]] (also accepts [SEND_DM: ...], [[DM: ...]], [[PRIVATE_DM: ...]])
   const sendDmRegex = /\[{1,2}\s*(?:SEND_DM|PRIVATE_DM|DM)\s*:\s*([\s\S]*?)(?:\]{1,2}|$)/gi;
   cleaned = cleaned.replace(sendDmRegex, (_match, inner: string) => {
@@ -558,6 +632,7 @@ export function cleanAndSplitBubbles(
   characterName: string,
   delimiter: string,
   stripRoleplayAsterisks: boolean,
+  preserveNarration = false,
 ): string[] {
   let text = rawText.trim();
   if (!text) return [];
@@ -565,14 +640,28 @@ export function cleanAndSplitBubbles(
   // Strip reasoning blocks if a model emits <think>...</think>
   text = text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
 
-  // Strip leaked [[SKIP]] / [[SKIPPING]] tags and any trailing meta-explanation on that line/paragraph
+  // Strip leaked [[SKIP]] / [[SKIPPING ...]] meta-tags (even with extra words inside brackets)
   text = text
     .replace(
-      /(?:^|\n+)\s*\[{1,2}\s*(?:SKIP(?:PING|PED)?|NO_REPLY|SILENCE|NONE)\s*\]{1,2}[^\n]*(?:\n|$)/gi,
+      /(?:^|\n+)\s*\[{1,2}\s*(?:SKIP(?:PING|PED)?|NO_REPLY|SILENCE|NONE)\b[^\]]*\]{1,2}(?:\s*[—\-–:][^\n]*)?(?:\n|$)/gi,
       '\n',
     )
-    .replace(/\[{1,2}\s*(?:SKIP(?:PING|PED)?|NO_REPLY|SILENCE|NONE)\s*\]{1,2}[\s\S]*$/gi, '')
+    .replace(/\[{1,2}\s*(?:SKIP(?:PING|PED)?|NO_REPLY|SILENCE|NONE)\b[^\]]*\]{1,2}/gi, '')
     .trim();
+
+  const namePrefixRegex = new RegExp(
+    `^\\s*(?:\\[?${characterName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\]?\\s*[:\\-]\\s*)`,
+    'i',
+  );
+
+  // In-person scenes keep full multi-paragraph RP narration intact without SMS bubble splitting or stripping *actions*
+  if (preserveNarration) {
+    const cleanedScene = text
+      .replace(namePrefixRegex, '')
+      .replace(/\s*\|{2,}\s*/g, '\n\n')
+      .trim();
+    return cleanedScene ? [cleanedScene] : [];
+  }
 
   // Split by configured delimiter first (when default '|||' is used, also accept '||' slips from quantized models)
   const escDelim = delimiter.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -585,11 +674,6 @@ export function cleanAndSplitBubbles(
     parts = text.split(/\n{2,}/);
   }
 
-  const namePrefixRegex = new RegExp(
-    `^\\s*(?:\\[?${characterName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\]?\\s*[:\\-]\\s*)`,
-    'i',
-  );
-
   const bubbles: string[] = [];
   for (let part of parts) {
     part = part.trim();
@@ -598,8 +682,23 @@ export function cleanAndSplitBubbles(
     // Remove accidental "CharName: " prefix
     part = part.replace(namePrefixRegex, '').trim();
 
+    const stageDirWords =
+      '(?:sighs?|smiles?|grins?|smirks?|laughs?|chuckles?|giggles?|blushes?|pouts?|frowns?|nods?|shrugs?|stares?|looks?\\s+away|glances?|walks?|runs?|sits?|stands?|leans?|crosses?\\s+(?:her|his|their)?\\s*arms?|puts?\\s+down|clears?\\s+throat|yawns?|rolls?\\s+(?:her|his|their)?\\s*eyes?|shakes?\\s+(?:her|his|their)?\\s*head|face\\s+(?:turns?|completely)\\s+red|huffs?|groans?|gulps?|mumbles?|whispers?|mutters?|snorts?|coughs?|sweats?|shivers?|trembles?|blinks?|winks?|waves?|pauses?|hesitates?|types?|typing|softly|quietly|gently|shyly|nervously|hesitantly|teasingly|playfully|warmly|tenderly|excitedly|nervous|watching\\s+the\\s+screen|watching\\s+the\\s+messages)';
+
     if (stripRoleplayAsterisks) {
-      part = part.replace(/\*[^*]+\*/g, '').replace(/\s{2,}/g, ' ').trim();
+      part = part
+        .replace(/\*[^*\n]+\*/g, '')
+        .replace(new RegExp(`\\(\\s*(?:[^()\\n]{0,80}\\b${stageDirWords}\\b[^()\\n]{0,80})\\s*\\)`, 'gi'), '')
+        .replace(/[ \t]{2,}/g, ' ')
+        .trim();
+    } else {
+      // Even when *emphasis* is allowed, strip obvious SillyTavern-style *stage directions* and (stage directions)
+      part = part
+        .replace(new RegExp(`\\*(?:[^*\\n]{0,80}\\b${stageDirWords}\\b[^*\\n]{0,80})\\*`, 'gi'), '')
+        .replace(new RegExp(`\\(\\s*(?:[^()\\n]{0,80}\\b${stageDirWords}\\b[^()\\n]{0,80})\\s*\\)`, 'gi'), '')
+        .replace(/[ \t]{2,}/g, ' ')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
     }
 
     // Remove wrapping quotes if the entire bubble is quoted like "hey"
@@ -609,6 +708,9 @@ export function cleanAndSplitBubbles(
     ) {
       part = part.slice(1, -1).trim();
     }
+
+    // Skip divider-only bubbles like "---" or "***"
+    if (/^[-_*—–\s]{2,}$/.test(part)) continue;
 
     if (part) {
       bubbles.push(part);

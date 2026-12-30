@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { Bell, BellOff, Pin, Plus, Search, Upload, UserPlus, Users, Zap } from 'lucide-react';
+import { Bell, BellOff, Eye, Flame, Pin, Plus, Search, Upload, UserPlus, Users, Zap } from 'lucide-react';
 import type { CharacterCard, ChatSession } from '../types';
 import { computeCharacterPresence, formatChatListTime, getMoodMeta } from '../utils/id';
 import { Avatar, GroupAvatar } from './Avatar';
+import { getLocalModeAddon } from '../utils/localAddon';
 
 interface ChatListProps {
   chats: ChatSession[];
@@ -13,8 +14,10 @@ interface ChatListProps {
   koboldOnline: boolean;
   doNotDisturb: boolean;
   livelyMode: boolean;
+  customModeEnabled?: boolean;
   onToggleDnd: () => void;
   onToggleLively: () => void;
+  onToggleCustomMode?: () => void;
   onSelectChat: (chatId: string) => void;
   onOpenCreateGroup: () => void;
   onImportCards: (files: FileList) => void;
@@ -29,13 +32,16 @@ export function ChatList({
   typingByChat,
   doNotDisturb,
   livelyMode,
+  customModeEnabled,
   onToggleDnd,
   onToggleLively,
+  onToggleCustomMode,
   onSelectChat,
   onOpenCreateGroup,
   onImportCards,
   onOpenNewContact,
 }: ChatListProps) {
+  const localAddon = getLocalModeAddon();
   const [query, setQuery] = useState('');
   const [menuOpen, setMenuOpen] = useState(false);
 
@@ -46,7 +52,9 @@ export function ChatList({
     const title =
       chat.type === 'dm' && members[0]
         ? members[0].alias || members[0].name
-        : chat.title || 'Group Chat';
+        : chat.type === 'char_dm' && members.length >= 2
+          ? `${members[0].alias || members[0].name} ↔ ${members[1].alias || members[1].name}`
+          : chat.title || 'Group Chat';
     return { members, title };
   };
 
@@ -72,6 +80,20 @@ export function ChatList({
           <span className="panel-title">Chats</span>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 4, position: 'relative' }}>
+          {localAddon && onToggleCustomMode && (
+            <button
+              className="icon-btn"
+              title={customModeEnabled ? localAddon.titleOn : localAddon.titleOff}
+              onClick={onToggleCustomMode}
+            >
+              <Flame
+                size={16}
+                color={customModeEnabled ? localAddon.accentColor : undefined}
+                fill={customModeEnabled ? localAddon.accentColor : 'none'}
+                style={{ opacity: customModeEnabled ? 1 : 0.6 }}
+              />
+            </button>
+          )}
           <button
             className="icon-btn"
             title={
@@ -190,14 +212,16 @@ export function ChatList({
               });
 
             const preview = typingName
-              ? chat.type === 'group'
+              ? chat.type === 'group' || chat.type === 'char_dm'
                 ? `${typingName} is typing...`
                 : 'typing...'
               : lastMsg
-                ? chat.type === 'group' && lastMsg.senderId !== 'user'
+                ? (chat.type === 'group' || chat.type === 'char_dm') && lastMsg.senderId !== 'user'
                   ? `${lastMsg.senderName}: ${lastMsg.content}`
                   : lastMsg.content
-                : 'Start chatting...';
+                : chat.type === 'char_dm'
+                  ? 'Private chat (Observing)'
+                  : 'Start chatting...';
 
             return (
               <div
@@ -207,7 +231,7 @@ export function ChatList({
                 }`}
                 onClick={() => onSelectChat(chat.id)}
               >
-                {chat.type === 'group' ? (
+                {chat.type === 'group' || chat.type === 'char_dm' ? (
                   <GroupAvatar
                     members={members}
                     customAvatar={chat.avatar}
@@ -228,6 +252,13 @@ export function ChatList({
                   <div className="chat-row-top">
                     <div className="chat-row-name">
                       {chat.pinnedChat && <Pin size={12} color="var(--wechat-green)" />}
+                      {chat.type === 'char_dm' && (
+                        <Eye
+                          size={13}
+                          color="var(--text-muted)"
+                          style={{ flexShrink: 0 }}
+                        />
+                      )}
                       <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{title}</span>
                       {chat.type === 'dm' && getMoodMeta(members[0]?.mood) && (
                         <span

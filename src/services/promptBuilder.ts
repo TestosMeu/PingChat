@@ -9,6 +9,7 @@ import type {
   UserPersona,
 } from '../types';
 import { formatDurationHuman, getCurrentTimeContext } from '../utils/id';
+import { getLocalModeAddon } from '../utils/localAddon';
 import type { OpenAIContentPart, OpenAIMessage } from './kobold';
 
 function replaceMacros(template: string, vars: Record<string, string>): string {
@@ -66,18 +67,23 @@ function buildCrossChatContext(params: {
   userName: string;
 }): string {
   const { currentChat, character, allChats, maxMessagesPerChat, userName } = params;
-  const limit = Math.max(2, Math.min(20, maxMessagesPerChat));
+  const isSceneTarget = currentChat.type === 'scene';
+  const limit = Math.max(2, Math.min(20, isSceneTarget ? Math.max(14, maxMessagesPerChat) : maxMessagesPerChat));
+  const maxChats = isSceneTarget ? 4 : 3;
+  const maxMemChars = isSceneTarget ? 1200 : 650;
 
-  // Only include OTHER chats where THIS character is a member (strict privacy isolation)
+  // Only include OTHER chats where THIS character is a member (strict privacy isolation).
+  // For in-person scenes, also include scenes where this character participated earlier even if they left the room!
   const related = allChats
     .filter(
       (c) =>
         c.id !== currentChat.id &&
-        c.memberIds.includes(character.id) &&
+        (c.memberIds.includes(character.id) ||
+          (c.type === 'scene' && c.messages.some((m) => m.senderId === character.id))) &&
         (c.messages.length > 0 || Boolean(c.chatMemory?.trim())),
     )
     .sort((a, b) => b.lastActivityAt - a.lastActivityAt)
-    .slice(0, 3);
+    .slice(0, maxChats);
 
   if (related.length === 0) return '(No recent activity in your other chats)';
 
@@ -86,15 +92,21 @@ function buildCrossChatContext(params: {
     const label =
       c.type === 'dm'
         ? `Your Private DM with ${userName}`
-        : `Group Chat "${c.title || 'Group'}"`;
+        : c.type === 'char_dm'
+          ? `Your Private DM "${c.title}" (${userName} is NOT in this chat)`
+          : c.type === 'scene'
+            ? `In-Person Scene at "${c.title || 'Office'}"`
+            : `Group Chat "${c.title || 'Group'}"`;
 
     const sections: string[] = [`[${label}]`];
 
-    // Carry over consolidated long-term memory from the related chat (crucial for long group chats -> DM!)
+    // Carry over consolidated long-term memory from the related chat (crucial for long group chats -> DM / Office!)
     if (c.chatMemory?.trim()) {
       const memChars = Array.from(c.chatMemory.trim());
       const memSnippet =
-        memChars.length > 650 ? `${memChars.slice(0, 650).join('')}...` : c.chatMemory.trim();
+        memChars.length > maxMemChars
+          ? `${memChars.slice(0, maxMemChars).join('')}...`
+          : c.chatMemory.trim();
       sections.push(`  Memory Summary:\n  ${memSnippet.replace(/\n/g, '\n  ')}`);
     }
 
@@ -360,6 +372,7 @@ export function buildConversationMessages(params: {
   reactionContext?: { emoji: string; targetMessage: ChatMessage };
   unseenUserMessages?: ChatMessage[];
   allowGroupSkip?: boolean;
+  customModeEnabled?: boolean;
 }): OpenAIMessage[] {
   const {
     chat,
@@ -379,7 +392,9 @@ export function buildConversationMessages(params: {
     reactionContext,
     unseenUserMessages,
     allowGroupSkip = false,
+    customModeEnabled = false,
   } = params;
+  const localAddon = customModeEnabled ? getLocalModeAddon() : null;
   const macros = buildMacros({
     character,
     persona,
@@ -395,16 +410,28 @@ export function buildConversationMessages(params: {
   });
 
   const isGroup = chat.type === 'group';
+  const isCharDm = chat.type === 'char_dm';
+  const isScene = chat.type === 'scene';
+  const otherCharInDm = isCharDm ? allMembers.find((m) => m.id !== character.id) : undefined;
+
   const baseTemplate = chat.customSystemPrompt?.trim()
     ? chat.customSystemPrompt
-    : isGroup
-      ? prompts.groupSystemPrompt
-      : prompts.wechatSystemPrompt;
+    : isScene
+      ? prompts.inPersonSystemPrompt
+      : isGroup
+        ? prompts.groupSystemPrompt
+        : prompts.wechatSystemPrompt;
 
-  const systemParts: string[] = [
-    replaceMacros(baseTemplate, macros).trim(),
-    replaceMacros(prompts.bubbleSplitInstruction, macros).trim(),
-  ];
+  const systemParts: string[] = [replaceMacros(baseTemplate, macros).trim()];
+  if (!isScene) {
+    systemParts.push(replaceMacros(prompts.bubbleSplitInstruction, macros).trim());
+  }
+
+  if (isCharDm && otherCharInDm) {
+    systemParts.push(
+      `[Private Character-to-Character DM]\nYou are in a PRIVATE 1-on-1 text chat ONLY with ${otherCharInDm.name}. ${macros.user} is NOT in this chat and cannot see your messages unless someone tells them later. Reply directly to ${otherCharInDm.name} as ${macros.char} (do not prefix with "${macros.char}:").`,
+    );
+  }
 
   // If user has an older saved template without {{cross_chat_context}}, still inject cross-chat context when enabled
   if (
@@ -476,8 +503,8 @@ export function buildConversationMessages(params: {
 
   systemParts.push(`[Live Time & State]\n${liveStateLines.join('\n')}`);
 
-  // Optional AI actions (only when enabled and not adapting first_mes)
-  if (mode !== 'first_mes_adapter') {
+  // Optional AI phone actions
+  if (mode !== 'first_mes_adapter' && !isScene) {
     if (
       (behavior.aiEmojiReactionsEnabled ||
         behavior.richMediaEnabled ||
@@ -492,6 +519,19 @@ export function buildConversationMessages(params: {
     if (isGroup && behavior.allowAiSideDm && prompts.aiSideDmInstruction?.trim()) {
       systemParts.push(replaceMacros(prompts.aiSideDmInstruction, macros).trim());
     }
+  } else if (mode !== 'first_mes_adapter' && isScene && behavior.allowAiCreateGroup) {
+    // Phone bridge inside Real World scenes: characters can pull out their phone to text groups, user's DM, or other contacts
+    systemParts.push(
+      `[Phone Bridge — Only if ${macros.char} uses their phone during this scene]
+Other contacts on ${macros.char}'s phone: ${macros.available_contacts}.
+Existing groups: ${macros.existing_groups}.
+If ${macros.char} actually sends a message on their phone during this scene, append the exact tag at the very end (hidden from the scene, delivered live to the phone app):
+- Text ${macros.user}'s private DM: [[SEND_DM: message]]
+- Post in an existing group: [[SEND_GROUP: Exact Group Name | message]]
+- DM another contact privately: [[DM_CHAR: ContactName | message]]
+- Create a new group: [[CREATE_GROUP: Group Name | Contact1, Contact2 | first message]]
+- Add/remove in a group: [[ADD_MEMBER: Exact Group Name | ContactName]] or [[REMOVE_MEMBER: Exact Group Name | ContactName]]`,
+    );
   }
 
   // If user has an older saved template without {{card_system_prompt}}, still include the card's own system_prompt
@@ -504,6 +544,13 @@ export function buildConversationMessages(params: {
 
   if (character.post_history_instructions?.trim()) {
     systemParts.push(replaceMacros(character.post_history_instructions, macros).trim());
+  }
+
+  if (localAddon) {
+    const customSys = prompts.customModePrompt?.trim()
+      ? replaceMacros(prompts.customModePrompt, macros).trim()
+      : localAddon.buildSystemBlock(macros.char, macros.user);
+    systemParts.push(customSys);
   }
 
   const systemContent = systemParts.filter(Boolean).join('\n\n');
@@ -531,11 +578,16 @@ export function buildConversationMessages(params: {
     if (m.senderId === 'system') {
       history.push({
         role: 'user',
-        content: `[Group Event: ${m.content}]`,
+        content: `[${isScene ? 'Scene Event' : 'Group Event'}: ${m.content}]`,
       });
       continue;
     }
-    const formatted = formatMessageWithQuote(m, chat.messages, isGroup && m.senderId !== character.id, macros.user);
+    const formatted = formatMessageWithQuote(
+      m,
+      chat.messages,
+      (isGroup || isCharDm || (isScene && allMembers.length > 1)) && m.senderId !== character.id,
+      macros.user,
+    );
 
     if (m.senderId === character.id) {
       history.push({
@@ -648,7 +700,7 @@ export function buildConversationMessages(params: {
     }
   }
 
-  // Recency nudge for local quantized models (e.g. IQ2_M) when user asks for a DM or new group
+  // Recency nudge for local quantized models (e.g. IQ2_M)
   if (mode === 'normal' && history.length > 0) {
     const recentText = recent
       .slice(-2)
@@ -656,16 +708,124 @@ export function buildConversationMessages(params: {
       .join(' ');
     const hints: string[] = [];
 
+    if (isScene) {
+      if (recent.length <= 8 && behavior.crossChatAwarenessEnabled) {
+        // Put the last 4 messages of the character's most recent phone chat right in recency window
+        // so quantized models never lose phone -> Office continuity behind long character cards
+        const latestPhoneChat = allChats
+          .filter(
+            (c) =>
+              c.type !== 'scene' &&
+              c.memberIds.includes(character.id) &&
+              c.messages.length > 0,
+          )
+          .sort((a, b) => b.lastActivityAt - a.lastActivityAt)[0];
+        if (latestPhoneChat) {
+          const phoneTail = latestPhoneChat.messages
+            .filter((m) => m.senderId !== 'system')
+            .slice(-4)
+            .map((m) => `${m.senderId === 'user' ? macros.user : m.senderName}: ${m.content}`)
+            .join(' | ');
+          if (phoneTail) {
+            hints.push(
+              `Recent Phone Continuity (${latestPhoneChat.type === 'dm' ? 'your DM with ' + macros.user : 'group "' + latestPhoneChat.title + '"'} right before this scene): ${phoneTail}. Remember this exact context in ${macros.chat_title}!`,
+            );
+          }
+        }
+      }
+      if (
+        behavior.allowAiCreateGroup &&
+        /\b(group|grupo|gc|dm|pm|text|message|phone|celular|manda|envia|avisa|chama)\b/i.test(
+          recentText,
+        )
+      ) {
+        hints.push(
+          `Phone Bridge Reminder: If ${macros.char} sends a message on their phone right now, you MUST append [[SEND_GROUP: Exact Group Name | msg]], [[DM_CHAR: ContactName | msg]], [[SEND_DM: msg]], or [[CREATE_GROUP: Group Name | Contact1, Contact2 | first msg]] at the end. Existing groups: ${macros.existing_groups}. Contacts: ${macros.available_contacts}.`,
+        );
+      }
+      if (allowGroupSkip && allMembers.length > 1 && !isDirectlyAddressed(recent[recent.length - 1], character)) {
+        hints.push(
+          `Someone else just spoke/acted in the room. React naturally in person if ${macros.char} would chime in; otherwise reply ONLY [[SKIP]] to stay quiet for a moment.`,
+        );
+      }
+      if (localAddon) {
+        const customHint = prompts.customModeHint?.trim()
+          ? replaceMacros(prompts.customModeHint, macros).trim()
+          : localAddon.recencyHint;
+        hints.push(customHint);
+      }
+      // If the character very recently interacted with user in-person (e.g. Office), surface a brief recency anchor
+    if (!isScene && behavior.crossChatAwarenessEnabled) {
+      const recentScene = allChats
+        .filter(
+          (c) =>
+            c.type === 'scene' &&
+            (c.memberIds.includes(character.id) ||
+              c.messages.some((m) => m.senderId === character.id)) &&
+            c.messages.length > 0 &&
+            Date.now() - c.lastActivityAt < 15 * 60_000,
+        )
+        .sort((a, b) => b.lastActivityAt - a.lastActivityAt)[0];
+      if (recentScene) {
+        const sceneTail = recentScene.messages
+          .filter((m) => m.senderId !== 'system')
+          .slice(-3)
+          .map((m) => `${m.senderId === 'user' ? macros.user : m.senderName}: ${m.content.slice(0, 140)}`)
+          .join(' | ');
+        if (sceneTail) {
+          hints.push(
+            `Recent In-Person Continuity (${recentScene.title}): ${sceneTail}. Remember what just happened in person.`,
+          );
+        }
+      }
+    }
+
+    if (hints.length > 0) {
+        history.push({
+          role: 'user',
+          content: `[System Hint: ${hints.join(' ')}]`,
+        });
+      }
+      return normalizeAlternatingMessages([{ role: 'system', content: systemContent }, ...history]);
+    }
+
     if (
       isGroup &&
-      behavior.allowAiSideDm &&
-      /\b(dm|pm|private|privately|text me|message me|in private|no privado|chama no privado)\b/i.test(
+      (behavior.allowAiSideDm || behavior.allowAiCreateGroup) &&
+      /\b(dm|pm|pv|private|privately|text me|message me|in private|no privado|chama no privado)\b/i.test(
         recentText,
       )
     ) {
-      hints.push(
-        `Reminder: To actually send a private message to ${macros.user}'s DM chat, you MUST append [[SEND_DM: your private message]] at the very end of your reply.`,
-      );
+      // Check if another character (besides self) is mentioned as the DM target
+      const dmTargetChars = allCharacters.filter((c) => {
+        if (c.id === character.id) return false;
+        const tokens = [
+          c.name,
+          ...c.name.split(/\s+/),
+          c.alias || '',
+          ...(c.alias || '').split(/\s+/),
+        ]
+          .map((t) => t.replace(/[^\w\u00C0-\u024F]/g, '').trim())
+          .filter((t) => t.length >= 3);
+        return tokens.some((t) =>
+          new RegExp(`\\b${t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(recentText),
+        );
+      });
+      const asksToDmUser =
+        /\b(dm\s+me|pm\s+me|text\s+me|message\s+me|me\s+chama\s+no\s+privado|manda\s+(?:dm|no\s+privado)\s+pra\s+mim)\b/i.test(
+          recentText,
+        );
+
+      if (dmTargetChars.length > 0 && !asksToDmUser && behavior.allowAiCreateGroup) {
+        const targetNames = dmTargetChars.map((c) => c.name).join(', ');
+        hints.push(
+          `Reminder: To send a private 1-on-1 DM to another character (${targetNames}), append [[DM_CHAR: ExactName | your private message]] at the end of your reply. (Use [[SEND_DM: ...]] ONLY when DMing ${macros.user}, NOT another character.)`,
+        );
+      } else if (behavior.allowAiSideDm) {
+        hints.push(
+          `Reminder: To send a private DM to ${macros.user}, append [[SEND_DM: your private message]] at the end. To DM another character privately instead, use [[DM_CHAR: ContactName | your private message]].`,
+        );
+      }
     }
 
     if (
@@ -716,10 +876,26 @@ export function buildConversationMessages(params: {
       });
       if (mentionedOthers.length > 0) {
         const names = mentionedOthers.map((c) => c.name).join(', ');
+        const firstTarget = mentionedOthers[0].name;
         hints.push(
-          `Optional: You can actually reach out to ${names} right now by starting a group chat with them (and ${macros.user})—just append [[CREATE_GROUP: Short Group Name | ${names} | Your opening message to them]] at the very end of your reply (or [[SEND_GROUP: Existing Group Name | message]] if a group with them already exists).`,
+          `Optional: To reach out to ${names} right now, you can either DM one of them privately 1-on-1 (without ${macros.user}) using [[DM_CHAR: ${firstTarget} | Your private message]] OR start a group chat with them and ${macros.user} using [[CREATE_GROUP: Short Group Name | ${names} | Your opening message]] (or [[SEND_GROUP: Existing Group Name | message]] if a group already exists).`,
         );
       }
+    }
+
+    if (
+      behavior.allowAiCreateGroup &&
+      /\b(office|come over|drop by|stop by|visit|in person|knock on|head over|swing by|see you in person|escrit[oó]rio|vem aqui|passa aqui|pessoalmente)\b/i.test(
+        recentText,
+      )
+    ) {
+      const sceneNames = allChats
+        .filter((c) => c.type === 'scene')
+        .map((c) => c.title)
+        .join(', ');
+      hints.push(
+        `IMPORTANT: You are STILL texting on your phone here — do NOT narrate physically entering the room in this phone chat! Reply with a short phone text (like "on my way!" or "be right there") and append [[VISIT: ${sceneNames.split(',')[0]?.trim() || 'Office'} | *your physical entrance action and opening line inside the room*]] at the very end so the scene moves to ${sceneNames.split(',')[0]?.trim() || 'Office'} (available locations: ${sceneNames || 'Office'}).`,
+      );
     }
 
     if (
@@ -818,6 +994,12 @@ export function buildConversationMessages(params: {
       );
     }
 
+    if (isCharDm && allowGroupSkip && otherCharInDm) {
+      hints.push(
+        `If this private conversation with ${otherCharInDm.name} has naturally reached a good stopping point or needs no further reply, reply ONLY [[SKIP]] to end the exchange cleanly.`,
+      );
+    }
+
     if (
       isGroup &&
       allowGroupSkip &&
@@ -827,6 +1009,53 @@ export function buildConversationMessages(params: {
       hints.push(
         `Someone else already replied and you weren't directly tagged. Chime in naturally if ${macros.char} has a reaction, joke, or opinion on this; if it genuinely doesn't involve ${macros.char} at all, you may reply ONLY [[SKIP]] to stay quiet.`,
       );
+    }
+
+    if (localAddon) {
+      const customHint = prompts.customModeHint?.trim()
+        ? replaceMacros(prompts.customModeHint, macros).trim()
+        : localAddon.recencyHint;
+      hints.push(customHint);
+    }
+
+    // Self-correct if recent assistant/chat bubbles slipped into SillyTavern *action* or (action) narration
+    const recentHasStageDirection = recent
+      .slice(-4)
+      .some((m) =>
+        /(?:\*|\()(?:[^*\n()]*\b(?:sighs?|smiles?|grins?|laughs?|chuckles?|giggles?|blushes?|pouts?|frowns?|nods?|shrugs?|stares?|looks?|glances?|walks?|runs?|sits?|stands?|leans?|crosses?|puts?|holds?|taps?|types?|clears?|yawns?|rolls?|shakes?|softly|quietly|gently|shyly|eyes?|face|hands?|arms?|head|phone|screen)\b[^*\n()]*)(?:\*|\))/i.test(
+          m.content,
+        ),
+      );
+    if (recentHasStageDirection) {
+      hints.push(
+        `Reminder: Real phone texting ONLY — NEVER write *asterisk* or (parenthetical) stage directions/actions (like *sighs*, (softly), (leans closer)). Type ONLY actual message words.`,
+      );
+    }
+
+    // If the character very recently interacted with user in-person (e.g. Office), surface a brief recency anchor
+    if (!isScene && behavior.crossChatAwarenessEnabled) {
+      const recentScene = allChats
+        .filter(
+          (c) =>
+            c.type === 'scene' &&
+            (c.memberIds.includes(character.id) ||
+              c.messages.some((m) => m.senderId === character.id)) &&
+            c.messages.length > 0 &&
+            Date.now() - c.lastActivityAt < 15 * 60_000,
+        )
+        .sort((a, b) => b.lastActivityAt - a.lastActivityAt)[0];
+      if (recentScene) {
+        const sceneTail = recentScene.messages
+          .filter((m) => m.senderId !== 'system')
+          .slice(-3)
+          .map((m) => `${m.senderId === 'user' ? macros.user : m.senderName}: ${m.content.slice(0, 140)}`)
+          .join(' | ');
+        if (sceneTail) {
+          hints.push(
+            `Recent In-Person Continuity (${recentScene.title}): ${sceneTail}. Remember what just happened in person.`,
+          );
+        }
+      }
     }
 
     if (hints.length > 0) {
@@ -950,15 +1179,47 @@ export function pickGroupSpeakerQueue(params: {
 
 export function detectCrossChatIntent(params: {
   isGroup: boolean;
+  isScene?: boolean;
   userText: string;
   aiText: string;
   hasExistingGroups: boolean;
   allowAiSideDm: boolean;
   allowAiCreateGroup?: boolean;
-}): 'send_group' | 'send_dm' | 'add_member' | 'remove_member' | null {
-  const { isGroup, userText, aiText, hasExistingGroups, allowAiSideDm, allowAiCreateGroup } =
-    params;
+  otherCharacterNames?: string[];
+  sceneNames?: string[];
+}): 'send_group' | 'send_dm' | 'dm_char' | 'add_member' | 'remove_member' | 'visit_scene' | null {
+  const {
+    isGroup,
+    isScene = false,
+    userText,
+    aiText,
+    hasExistingGroups,
+    allowAiSideDm,
+    allowAiCreateGroup,
+    otherCharacterNames = [],
+    sceneNames = [],
+  } = params;
   const combined = `${userText}\n${aiText}`;
+
+  const sceneRegex =
+    sceneNames.length > 0
+      ? new RegExp(
+          `\\b(?:${sceneNames
+            .map((s) => s.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+            .filter(Boolean)
+            .join('|')}|office|escrit[oó]rio|in person|pessoalmente|come over|drop by|stop by|on my way|heading over|i'?m here|walking into|hurries into)\\b`,
+          'i',
+        )
+      : /\b(office|escrit[oó]rio|in person|pessoalmente|come over|drop by|stop by)\b/i;
+
+  if (
+    sceneRegex.test(combined) &&
+    /\b(come|coming|head|heading|walk|walking|hurr(?:y|ies|ying)|visit|drop by|stop by|on my way|be right there|i'?m here|meet|vem|vindo|indo|chegando|passa)\b/i.test(
+      combined,
+    )
+  ) {
+    return 'visit_scene';
+  }
 
   if (
     allowAiCreateGroup &&
@@ -990,27 +1251,47 @@ export function detectCrossChatIntent(params: {
     return 'send_group';
   }
 
-  if (
-    isGroup &&
-    allowAiSideDm &&
+  const mentionsDmWord =
     /\b(dm|pm|pv|private|privately|text me|message me|in private|no privado|chama no privado|dm'd|dmed)\b/i.test(
       combined,
-    )
-  ) {
-    return 'send_dm';
+    );
+  if (mentionsDmWord) {
+    const asksToDmUser =
+      /\b(dm\s+me|pm\s+me|text\s+me|message\s+me|me\s+chama\s+no\s+privado|dm'd\s+you|dmed\s+you|sent\s+you\s+a\s+dm)\b/i.test(
+        combined,
+      );
+    const mentionsOtherCharNearDm =
+      otherCharacterNames.length > 0 &&
+      otherCharacterNames.some((n) => {
+        const token = n.trim().split(/\s+/)[0];
+        if (!token || token.length < 3) return false;
+        const esc = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        return new RegExp(
+          `(?:dm|pm|pv|private|privately|text|message|fala|manda)[\\s\\S]{0,28}\\b${esc}\\b|\\b${esc}\\b[\\s\\S]{0,28}(?:dm|pm|pv|private|privately|no privado)`,
+          'i',
+        ).test(combined);
+      });
+
+    if (mentionsOtherCharNearDm && !asksToDmUser && allowAiCreateGroup) {
+      return 'dm_char';
+    }
+    if ((isGroup || isScene) && allowAiSideDm) {
+      return 'send_dm';
+    }
   }
 
   return null;
 }
 
 export function buildCrossChatActionMessages(params: {
-  intent: 'send_group' | 'send_dm' | 'add_member' | 'remove_member';
+  intent: 'send_group' | 'send_dm' | 'dm_char' | 'add_member' | 'remove_member' | 'visit_scene';
   character: CharacterCard;
   persona: UserPersona;
   recentMessages: ChatMessage[];
   existingGroupsText: string;
   availableContactsText?: string;
   currentGroupTitle?: string;
+  availableScenesText?: string;
 }): OpenAIMessage[] {
   const {
     intent,
@@ -1020,12 +1301,41 @@ export function buildCrossChatActionMessages(params: {
     existingGroupsText,
     availableContactsText,
     currentGroupTitle,
+    availableScenesText,
   } = params;
   const userName = persona.name.trim() || 'You';
   const snippet = recentMessages
     .slice(-6)
     .map((m) => `${m.senderId === 'user' ? userName : m.senderName}: ${m.content}`)
     .join('\n');
+
+  if (intent === 'visit_scene') {
+    return [
+      {
+        role: 'system',
+        content:
+          'You are a strict action formatter. Output ONLY one tag and nothing else — no explanation, no quotes around the tag.',
+      },
+      {
+        role: 'user',
+        content: `Recent phone chat between ${userName} and ${character.name}:\n${snippet}\n\nAvailable in-person locations: ${availableScenesText || 'Office'}\n\nIf ${character.name} agreed to physically come over / walk into one of those locations right now (or already acted like they arrived there), output ONLY:\n[[VISIT: Exact Location Name | short in-character physical entrance action and opening line]]\nIf ${character.name} refused or is NOT physically going there right now, output ONLY: [[NONE]]`,
+      },
+    ];
+  }
+
+  if (intent === 'dm_char') {
+    return [
+      {
+        role: 'system',
+        content:
+          'You are a strict action formatter. Output ONLY one tag and nothing else — no explanation, no quotes around the tag.',
+      },
+      {
+        role: 'user',
+        content: `Recent conversation involving ${character.name}:\n${snippet}\n\nOther contacts: ${availableContactsText || '(None)'}\n\nIf ${character.name} wants or agreed to send a private 1-on-1 DM to ANOTHER CHARACTER (NOT ${userName}) right now, output ONLY:\n[[DM_CHAR: Exact Contact Name | the short in-character private message ${character.name} sends them]]\nIf ${character.name} wants to DM ${userName} instead, output ONLY:\n[[SEND_DM: the short private message to ${userName}]]\nIf ${character.name} did NOT send any private DM, output ONLY: [[NONE]]`,
+      },
+    ];
+  }
 
   if (intent === 'add_member') {
     return [

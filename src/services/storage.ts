@@ -2,6 +2,34 @@ import { createDefaultState, DEFAULT_BEHAVIOR, DEFAULT_PRESETS, DEFAULT_PROMPTS 
 import type { AppState } from '../types';
 
 const LOCAL_STORAGE_KEY = 'rp-phone-ui-state-v1';
+const SYNC_CLIENT_ID = `cli-${Math.random().toString(36).slice(2, 10)}-${Date.now().toString(36)}`;
+
+export function getSyncClientId(): string {
+  return SYNC_CLIENT_ID;
+}
+
+export function subscribeStateSync(
+  onRemoteUpdate: (updatedAt: number) => void,
+): () => void {
+  if (isDemoMode() || typeof window === 'undefined' || typeof EventSource === 'undefined') {
+    return () => {};
+  }
+  const es = new EventSource('/api/state/events');
+  es.onmessage = (evt) => {
+    try {
+      const data = JSON.parse(evt.data) as { updatedAt?: number; clientId?: string };
+      if (data.clientId && data.clientId === SYNC_CLIENT_ID) return;
+      if (typeof data.updatedAt === 'number') {
+        onRemoteUpdate(data.updatedAt);
+      }
+    } catch {
+      // ignore malformed SSE payloads
+    }
+  };
+  return () => {
+    es.close();
+  };
+}
 
 function mergeWithDefaults(parsed: Partial<AppState> | null | undefined): AppState {
   const base = createDefaultState();
@@ -76,10 +104,10 @@ function mergeWithDefaults(parsed: Partial<AppState> | null | undefined): AppSta
       prompts: {
         ...DEFAULT_PROMPTS,
         ...(parsed.settings?.prompts ?? {}),
-        // Upgrade older saved aiCreateGroupInstruction that predated [[SEND_GROUP]] / [[ADD_MEMBER]] support
+        // Upgrade older saved aiCreateGroupInstruction that predated [[VISIT]] support
         aiCreateGroupInstruction:
           parsed.settings?.prompts?.aiCreateGroupInstruction &&
-          parsed.settings.prompts.aiCreateGroupInstruction.includes('ADD_MEMBER')
+          parsed.settings.prompts.aiCreateGroupInstruction.includes('VISIT')
             ? parsed.settings.prompts.aiCreateGroupInstruction
             : DEFAULT_PROMPTS.aiCreateGroupInstruction,
         // Upgrade older saved aiRichActionsInstruction that predated [[STICKER]] / [[MOOD]] support
@@ -144,8 +172,25 @@ export async function loadAppState(): Promise<{ state: AppState; source: 'server
   return { state: createDefaultState(), source: 'default' };
 }
 
-export async function saveAppState(state: AppState): Promise<boolean> {
-  if (isDemoMode()) return true;
+export async function fetchServerStateVersion(): Promise<number> {
+  if (isDemoMode()) return 0;
+  try {
+    const res = await fetch('/api/state/version', { cache: 'no-store' });
+    if (res.ok) {
+      const data = (await res.json()) as { updatedAt?: number };
+      return typeof data.updatedAt === 'number' ? data.updatedAt : 0;
+    }
+  } catch {
+    // ignore
+  }
+  return 0;
+}
+
+export async function saveAppState(
+  state: AppState,
+  baseVersion?: number,
+): Promise<{ ok: boolean; updatedAt?: number; conflict?: boolean }> {
+  if (isDemoMode()) return { ok: true };
   const payload = JSON.stringify(state);
   try {
     localStorage.setItem(LOCAL_STORAGE_KEY, payload);
@@ -154,14 +199,27 @@ export async function saveAppState(state: AppState): Promise<boolean> {
   }
 
   try {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'X-Client-Id': SYNC_CLIENT_ID,
+    };
+    if (baseVersion && baseVersion > 0) {
+      headers['X-Base-Version'] = String(baseVersion);
+    }
     const res = await fetch('/api/state', {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: payload,
     });
-    return res.ok;
+    if (res.status === 409) {
+      const data = (await res.json().catch(() => ({}))) as { updatedAt?: number };
+      return { ok: false, conflict: true, updatedAt: data.updatedAt };
+    }
+    if (!res.ok) return { ok: false };
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; updatedAt?: number };
+    return { ok: true, updatedAt: data.updatedAt };
   } catch {
-    return false;
+    return { ok: false };
   }
 }
 

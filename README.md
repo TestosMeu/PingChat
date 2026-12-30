@@ -1,8 +1,23 @@
 # PingChat
 
-A standalone, mobile-first **WeChat-style RP messenger** for local LLMs (**KoboldCpp** and OpenAI-compatible backends).
+> **A standalone, mobile-first WeChat-style RP messenger + In-Person World for local LLMs** (**KoboldCpp**, **Ollama**, **LM Studio**, **TabbyAPI**, **OpenRouter**, and any OpenAI-compatible backend).
 
-Built to feel like a real phone messaging app on both **PC and mobile over local Wi-Fi** — no giant novel-style `first_mes` walls, no dev clutter in the chat view, and 100% user-editable prompts and settings.
+![License](https://img.shields.io/badge/license-MIT-green)
+![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=white)
+![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178C6?logo=typescript&logoColor=white)
+![Local First](https://img.shields.io/badge/100%25%20Local-Zero%20Cloud-07C160)
+
+Built to make your characters feel **alive 24/7** on both **PC and mobile over local Wi-Fi** — real phone texting, autonomous group chats, **character-to-character private DMs you can spy on**, **in-person scenes (Office & custom rooms)** with bidirectional phone memory, and **isolated Sessions** to switch worlds anytime.
+
+---
+
+## Why PingChat?
+
+Most LLM frontends treat every chat as a single isolated wall-of-text roleplay. **PingChat** turns your characters into real contacts on a phone:
+- **Strict per-character knowledge isolation:** Tell Character A a secret in DM, then open a group with A & B — A knows the secret, B has no idea.
+- **Characters text *each other* privately (Spy Mode):** Characters can DM another character behind your back (`Char A ↔ Char B`) while you observe in read-only mode.
+- **Phone ↔ Real World Bridge:** Invite characters into your **Office** (or any custom room) for full face-to-face `*action*` RP — they remember what just happened on the phone, and can even pull out their phone mid-scene to text a group!
+- **Live PC ↔ Phone Sync:** Chat on your PC and phone simultaneously over local Wi-Fi via Server-Sent Events (SSE) with conflict-safe syncing.
 
 ---
 
@@ -20,16 +35,19 @@ Built to feel like a real phone messaging app on both **PC and mobile over local
 
 ## Features
 
-- **Clean Messenger UI (Desktop + Mobile PWA):** 2-column desktop layout + full-screen mobile experience over LAN, Dark & Light modes, custom global/per-chat wallpapers, fullscreen photo lightbox, right-click / long-press message menus, in-chat message search, and per-chat Mute / global Do Not Disturb.
-- **SillyTavern Card Support (`.png` / `.json` V2 & V3):** Import character cards directly in the browser. Chats start clean instead of dumping a long `first_mes` paragraph (with an optional button to adapt `first_mes` into short phone texts).
-- **Realistic Texting Flow:** Send multiple texts freely, live multi-bubble streaming with subtle typing sounds, realistic typing & reading delays, and selective idle follow-ups aware of whether you're currently typing (with `[[SKIP]]` when staying quiet makes more sense).
-- **Live Group Chats & Cross-Chat Memory:** Multiple characters converse organically with `@mentions`, quote replies, emoji reactions, and custom stickers. Characters remember recent activity from their private DM when chatting in a group (and vice versa), can side-DM you from a group, or create new groups on their own.
-- **Living World (24/7 Autonomous Activity):** Real-world clock awareness, live mood & status tracking, presence dots (`Online` / `Busy` / `Away`), spontaneous DM check-ins, and autonomous background group chatter.
+- **Clean Messenger UI (Desktop + Mobile PWA):** 2-column desktop layout + full-screen mobile PWA over LAN, Dark & Light modes, custom global/per-chat wallpapers, fullscreen photo lightbox, right-click / long-press message menus, in-chat search, **Reply Privately (DM)** from any group message, clickable `@mentions` & `@All`, reaction hover tooltips, and per-chat Mute / global Do Not Disturb.
+- **Real World / In-Person Scenes (`World` tab):** Step out of the phone into face-to-face RP rooms (starts with **Office**, plus unlimited custom locations). Full `*italic action*` + dialogue formatting, manual invite/leave or automatic AI visits from chat (`[[VISIT: Office]]`), and a two-way Phone Bridge so characters remember across phone and real-world scenes.
+- **Bot-to-Bot Private DMs (Spy Mode):** Characters can open private 1-on-1 DMs with *each other* (`[[DM_CHAR]]`) with organic topic-driven exchanges while you observe in read-only mode.
+- **Sessions / Workspaces (`Sessions` tab):** Organize different casts, chats, memories, and moods into separate sessions. Inactive sessions stay completely paused (no Living World or idle triggers) until you press **Play**.
+- **SillyTavern Card Support (`.png` / `.json` V2 & V3):** Import character cards directly in the browser. Chats start clean instead of dumping a long `first_mes` wall (with an optional button to adapt `first_mes` into short phone texts).
+- **Realistic Texting Flow:** Typing-aware multi-bubble mini-sleeper (holds off replying while you're actively typing a follow-up), live multi-bubble streaming with subtle typing sounds, realistic typing & reading delays, and selective idle follow-ups with `[[SKIP]]`.
+- **Live Group Chats & Cross-Chat Memory:** Multiple characters converse organically with selective participation, hot-topic continuation, **Lively Mode (`⚡`)** boost, side-DMs, and AI-driven group creation or member management (`[[CREATE_GROUP]]`, `[[SEND_GROUP]]`, `[[ADD_MEMBER]]`, `[[REMOVE_MEMBER]]`).
+- **Living World (24/7 Autonomous Activity):** Real-world clock awareness, live mood & status tracking, presence dots (`Online` / `Busy` / `Away`), spontaneous DM check-ins, and autonomous background group chatter with configurable sliding-window caps.
 - **Playable Neural Voice Notes (0 Extra VRAM):** Built-in **Microsoft Edge Neural TTS** (`/api/tts`) with per-character voice, speed, and pitch — plus optional custom OpenAI/Kokoro TTS URL support.
 - **Direct Photos & Custom Stickers:** Attach or paste (`Ctrl+V`) photos with normal chat text (supports KoboldCpp `mmproj` multimodal vision), and upload custom PNG/WebP/GIF stickers that both you and characters can send.
 - **Rolling Long-Term Memory + Scoped World Info:** Automatic incremental chat summarization + keyword-triggered Lorebook entries with whole-word matching, per-character scoping, and a 3-entry cap per turn.
-- **PC ↔ Phone Auto-Sync:** Data is saved locally to `data/state.json` (git-ignored) via Vite middleware so your PC and phone on the same Wi-Fi automatically share the exact same chats, contacts, and settings, plus JSON Export/Import backup.
-- **Full Autonomy in UI:** Every prompt template, sampler preset (ships with a stabilized `IQ2_M` preset for Gemma 4 26B-A4B), and timing option is editable inside **Me & Settings**.
+- **Real-Time PC ↔ Phone Sync:** Local persistence in `data/state.json` (git-ignored) with live SSE push (`/api/state/events`) and optimistic concurrency (`409` merge protection) so PC and mobile stay seamlessly in sync, plus JSON Export/Import backup.
+- **Full Autonomy in UI:** Every prompt template (DM, Group, In-Person World, Memory, Living World), sampler preset (ships with a stabilized `IQ2_M` preset for Gemma 4 26B-A4B), and timing option is editable inside **Me & Settings**.
 
 ---
 
