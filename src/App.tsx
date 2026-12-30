@@ -860,6 +860,74 @@ export default function App() {
                 }
               }, 1600);
             }
+          } else {
+            // Fallback: if the character tried to post in a deleted group whose name mentions another contact
+            // (e.g. "Oli & Tokiko"), route it gracefully to a private char_dm with that contact instead of dropping it!
+            const sessionChars = getSessionCharacters(cur);
+            const fallbackChar = sessionChars.find(
+              (c) =>
+                c.id !== actor.id &&
+                (q.includes(c.name.trim().toLowerCase()) ||
+                  (c.alias && q.includes(c.alias.trim().toLowerCase()))),
+            );
+            if (fallbackChar) {
+              const pairSorted = [actor.id, fallbackChar.id].sort();
+              const existingCharDm = stateRef.current.chats.find(
+                (c) =>
+                  c.type === 'char_dm' &&
+                  c.memberIds.length === 2 &&
+                  [...c.memberIds].sort().every((id, idx) => id === pairSorted[idx]),
+              );
+              const now = Date.now();
+              const dmMsg: ChatMessage = {
+                id: createId('msg'),
+                senderId: actor.id,
+                senderName: actor.alias || actor.name,
+                content: action.content,
+                timestamp: now,
+              };
+              let targetChatId: string;
+              if (existingCharDm) {
+                targetChatId = existingCharDm.id;
+                updateChatById(existingCharDm.id, (c) => ({
+                  ...c,
+                  messages: [...c.messages, dmMsg],
+                  lastActivityAt: now,
+                  unreadCount: activeChatIdRef.current === existingCharDm.id ? 0 : c.unreadCount + 1,
+                }));
+              } else {
+                targetChatId = createId('cdm');
+                const newCharDm: ChatSession = {
+                  id: targetChatId,
+                  type: 'char_dm',
+                  title: `${actor.alias || actor.name} ↔ ${fallbackChar.alias || fallbackChar.name}`,
+                  memberIds: [actor.id, fallbackChar.id],
+                  chatScenario: `Private DM between ${actor.name} and ${fallbackChar.name}.`,
+                  chatMemory: '',
+                  messages: [dmMsg],
+                  unreadCount: 1,
+                  lastActivityAt: now,
+                  createdAt: now,
+                };
+                updateState((prev) => ({
+                  ...prev,
+                  chats: [newCharDm, ...prev.chats],
+                }));
+              }
+              if (activeChatIdRef.current !== targetChatId) {
+                showToast(
+                  `👁️ ${actor.alias || actor.name} DM'd ${fallbackChar.alias || fallbackChar.name}`,
+                  targetChatId,
+                );
+              }
+              if (cur.settings.behavior.autoReplyEnabled) {
+                window.setTimeout(() => {
+                  if (!abortControllersRef.current[targetChatId]) {
+                    triggerReplyRef.current?.(targetChatId, 'normal');
+                  }
+                }, 1600);
+              }
+            }
           }
         } else if (action.type === 'add_member' && cur.settings.behavior.allowAiCreateGroup) {
           // Never immediately add someone in the same turn that just created a brand-new group
