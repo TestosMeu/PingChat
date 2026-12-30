@@ -418,23 +418,45 @@ export function buildConversationMessages(params: {
   const isScene = chat.type === 'scene';
   const otherCharInDm = isCharDm ? allMembers.find((m) => m.id !== character.id) : undefined;
 
+  const charDmTemplate = otherCharInDm
+    ? `You are {{char}}, texting privately 1-on-1 with ${otherCharInDm.name} on a mobile messaging app (WeChat).
+${macros.user} is NOT in this chat and cannot see your messages unless someone tells them later.
+
+Core guidelines:
+- Stay fully in character as {{char}}, keeping their authentic voice, quirks, and personality.
+- Stay 100% emotionally and factually consistent with everything that just happened in your other chats (your DM with {{user}}, groups, and in-person scenes) — NEVER contradict decisions, breakups, promises, or feelings you just had in another chat!
+- Reply ONLY as {{char}} directly to ${otherCharInDm.name} (never prefix with "{{char}}:").
+- Write ONLY real phone texts (short, natural, spontaneous texts — NO *asterisk* or (parenthetical) physical narration).
+
+[Character Profile: {{char}}]
+{{description}}
+{{personality}}
+{{texting_notes}}
+{{card_system_prompt}}
+
+[Current Chat Context]
+{{chat_scenario}}
+
+[Memory / Notes]
+{{chat_memory}}
+
+[Recent Activity in Your Other Chats — STAY CONSISTENT WITH THIS]
+{{cross_chat_context}}`
+    : prompts.wechatSystemPrompt;
+
   const baseTemplate = chat.customSystemPrompt?.trim()
     ? chat.customSystemPrompt
     : isScene
       ? prompts.inPersonSystemPrompt
-      : isGroup
-        ? prompts.groupSystemPrompt
-        : prompts.wechatSystemPrompt;
+      : isCharDm
+        ? charDmTemplate
+        : isGroup
+          ? prompts.groupSystemPrompt
+          : prompts.wechatSystemPrompt;
 
   const systemParts: string[] = [replaceMacros(baseTemplate, macros).trim()];
   if (!isScene) {
     systemParts.push(replaceMacros(prompts.bubbleSplitInstruction, macros).trim());
-  }
-
-  if (isCharDm && otherCharInDm) {
-    systemParts.push(
-      `[Private Character-to-Character DM]\nYou are in a PRIVATE 1-on-1 text chat ONLY with ${otherCharInDm.name}. ${macros.user} is NOT in this chat and cannot see your messages unless someone tells them later. Reply directly to ${otherCharInDm.name} as ${macros.char} (do not prefix with "${macros.char}:").`,
-    );
   }
 
   // If user has an older saved template without {{cross_chat_context}}, still inject cross-chat context when enabled
@@ -1024,27 +1046,38 @@ If ${macros.char} actually sends a message on their phone during this scene, app
       );
     }
 
-    // If the character very recently interacted with user in-person (e.g. Office), surface a brief recency anchor
+    // Universal Cross-Chat Continuity Recency Anchor:
+    // Surface the last few messages from this character's most recently active OTHER chat
+    // (DM, char_dm, Group, or Office) within the last 20 min so quantized models stay 100% consistent
+    // across chats without contradicting their own recent decisions or mood!
     if (!isScene && behavior.crossChatAwarenessEnabled) {
-      const recentScene = allChats
+      const recentOther = allChats
         .filter(
           (c) =>
-            c.type === 'scene' &&
+            c.id !== chat.id &&
             (c.memberIds.includes(character.id) ||
-              c.messages.some((m) => m.senderId === character.id)) &&
-            c.messages.length > 0 &&
-            Date.now() - c.lastActivityAt < 15 * 60_000,
+              (c.type === 'scene' && c.messages.some((m) => m.senderId === character.id))) &&
+            c.messages.some((m) => m.senderId !== 'system') &&
+            Date.now() - c.lastActivityAt < 20 * 60_000,
         )
         .sort((a, b) => b.lastActivityAt - a.lastActivityAt)[0];
-      if (recentScene) {
-        const sceneTail = recentScene.messages
+      if (recentOther) {
+        const whereLabel =
+          recentOther.type === 'dm'
+            ? `your private DM with ${macros.user}`
+            : recentOther.type === 'char_dm'
+              ? `your private DM "${recentOther.title}"`
+              : recentOther.type === 'scene'
+                ? `in-person at ${recentOther.title}`
+                : `group "${recentOther.title}"`;
+        const otherTail = recentOther.messages
           .filter((m) => m.senderId !== 'system')
-          .slice(-3)
+          .slice(-4)
           .map((m) => `${m.senderId === 'user' ? macros.user : m.senderName}: ${m.content.slice(0, 140)}`)
           .join(' | ');
-        if (sceneTail) {
+        if (otherTail) {
           hints.push(
-            `Recent In-Person Continuity (${recentScene.title}): ${sceneTail}. Remember what just happened in person.`,
+            `Cross-Chat Continuity (just happened in ${whereLabel}): ${otherTail}. Stay 100% emotionally and factually consistent with what you just said, felt, or decided there — do NOT contradict yourself or act as if it didn't happen.`,
           );
         }
       }
