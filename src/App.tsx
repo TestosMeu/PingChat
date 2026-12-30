@@ -1521,18 +1521,15 @@ export default function App() {
         if (trailingIdleCount >= maxIdleCap || idleNudgeCountRef.current[chat.id] === 99) continue;
 
         const elapsedSec = (now - lastMsg.timestamp) / 1000;
-        const baseWait = cur.settings.livelyMode
-          ? Math.max(15, Math.round(behavior.idleReactionSeconds * 0.6))
-          : behavior.idleReactionSeconds;
         const effectiveThresholdSec = computeEffectiveIdleSeconds(
           chat.messages,
-          baseWait,
+          behavior.idleReactionSeconds,
           trailingIdleCount,
         );
         if (elapsedSec >= effectiveThresholdSec && elapsedSec <= maxRecentAgeSec) {
           // Mark this last message as evaluated so we don't re-roll every 1.5s
           idleCheckedMsgIdRef.current[chat.id] = lastMsg.id;
-          if (!cur.settings.livelyMode && !shouldConsiderIdleForMessage(lastMsg)) continue;
+          if (!shouldConsiderIdleForMessage(lastMsg)) continue;
           candidates.push({ chat, elapsedSec });
         }
       }
