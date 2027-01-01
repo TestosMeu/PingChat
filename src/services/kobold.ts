@@ -1,4 +1,5 @@
 import type { SamplerPreset } from '../types';
+import { addRequestLog } from './logger';
 
 export type OpenAIContentPart =
   | { type: 'text'; text: string }
@@ -12,6 +13,304 @@ export interface OpenAIMessage {
 
 function cleanBaseUrl(url: string): string {
   return url.trim().replace(/\/+$/, '') || '/kobold';
+}
+
+function isAnthropicBase(base: string): boolean {
+  return /^(?:https?:\/\/)?api\.anthropic\.com(?:\/|$)/i.test(cleanBaseUrl(base));
+}
+
+function isLocalBase(base: string): boolean {
+  const b = cleanBaseUrl(base);
+  return (
+    /^\/kobold(?:\/|$)/i.test(b) ||
+    /^https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|192\.168\.|10\.|172\.(?:1[6-9]|2\d|3[01])\.)/i.test(
+      b,
+    )
+  );
+}
+
+function hasApiVersionSuffix(base: string): boolean {
+  return /\/(?:v\d+(?:beta)?|openai|compatible-mode\/v\d+)$/i.test(base);
+}
+
+function apiEndpoint(base: string, path: string): string {
+  const b = cleanBaseUrl(base);
+  return hasApiVersionSuffix(b) ? `${b}/${path}` : `${b}/v1/${path}`;
+}
+
+function resolveApiEndpoint(base: string, path: 'models' | 'chat/completions' | 'messages'): string {
+  const b = cleanBaseUrl(base);
+  if (path === 'chat/completions') {
+    if (/\/chat\/completions$/i.test(b)) return b;
+    if (/\/messages$/i.test(b)) return b.replace(/\/messages$/i, '/chat/completions');
+  }
+  if (path === 'messages') {
+    if (/\/messages$/i.test(b)) return b;
+    if (/\/chat\/completions$/i.test(b)) return b.replace(/\/chat\/completions$/i, '/messages');
+  }
+  if (path === 'models' && /\/(?:chat\/completions|messages)$/i.test(b)) {
+    return b.replace(/\/(?:chat\/completions|messages)$/i, '/models');
+  }
+  return apiEndpoint(b, path);
+}
+
+function summarizeApiError(status: number, statusText: string, errText: string): string {
+  let detail = errText.trim();
+  if (detail) {
+    try {
+      const parsed = JSON.parse(detail) as unknown;
+      const root = (Array.isArray(parsed) ? parsed[0] : parsed) as
+        | Record<string, unknown>
+        | undefined;
+      const errorValue = root?.error;
+      const errorMessage =
+        typeof errorValue === 'string'
+          ? errorValue
+          : errorValue && typeof errorValue === 'object'
+            ? (errorValue as { message?: unknown }).message
+            : undefined;
+      const found = [
+        errorMessage,
+        root?.message,
+        root?.detail,
+      ].find((value): value is string => typeof value === 'string' && value.trim().length > 0);
+      if (found) detail = found.trim();
+    } catch {
+      // Keep the raw text when the provider did not return JSON.
+    }
+  }
+  detail = detail.replace(/\s+/g, ' ').trim();
+  if (detail.length > 320) detail = `${detail.slice(0, 319)}…`;
+  return `LLM API error (${status}): ${detail || statusText || 'Request failed'}`;
+}
+
+function adjustBodyForParamRetry(
+  body: Record<string, unknown>,
+  errText: string,
+  status: number,
+): Record<string, unknown> | null {
+  if (status !== 400 && status !== 422) return null;
+  const text = errText.toLowerCase();
+  const next = { ...body };
+  let changed = false;
+
+  if (
+    'max_tokens' in next &&
+    text.includes('max_tokens') &&
+    (text.includes('max_completion_tokens') ||
+      text.includes('not supported') ||
+      text.includes('unsupported') ||
+      text.includes('unrecognized'))
+  ) {
+    next.max_completion_tokens = next.max_tokens;
+    delete next.max_tokens;
+    changed = true;
+  }
+
+  if (
+    'temperature' in next &&
+    text.includes('temperature') &&
+    (text.includes('does not support') ||
+      text.includes('not supported') ||
+      text.includes('unsupported') ||
+      text.includes('only the default'))
+  ) {
+    delete next.temperature;
+    changed = true;
+  }
+
+  if (
+    'top_p' in next &&
+    text.includes('top_p') &&
+    (text.includes('does not support') ||
+      text.includes('not supported') ||
+      text.includes('unsupported') ||
+      text.includes('only the default'))
+  ) {
+    delete next.top_p;
+    changed = true;
+  }
+
+  return changed ? next : null;
+}
+
+async function postCompletionRequest(
+  endpoint: string,
+  headers: Record<string, string>,
+  initialBody: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<Response> {
+  let body = { ...initialBody };
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal,
+    });
+    if (res.ok) return res;
+    const errText = await res.text().catch(() => '');
+    const next =
+      attempt < 3 ? adjustBodyForParamRetry(body, errText, res.status) : null;
+    if (!next) {
+      throw new Error(summarizeApiError(res.status, res.statusText, errText));
+    }
+    body = next;
+  }
+  throw new Error('LLM API error: request parameters were rejected');
+}
+
+function apiHeaders(base: string, apiKey?: string, withContentType = false): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (withContentType) headers['Content-Type'] = 'application/json';
+  if (apiKey?.trim()) {
+    if (isAnthropicBase(base)) headers['x-api-key'] = apiKey.trim();
+    else headers['Authorization'] = `Bearer ${apiKey.trim()}`;
+  }
+  if (isAnthropicBase(base)) {
+    headers['anthropic-version'] = '2023-06-01';
+    headers['anthropic-dangerous-direct-browser-access'] = 'true';
+  }
+  return headers;
+}
+
+function toAnthropicMessages(messages: OpenAIMessage[]): {
+  system: string;
+  messages: Array<{ role: 'user' | 'assistant'; content: string | Array<Record<string, unknown>> }>;
+} {
+  const systemParts: string[] = [];
+  const out: Array<{
+    role: 'user' | 'assistant';
+    content: string | Array<Record<string, unknown>>;
+  }> = [];
+
+  for (const m of messages) {
+    if (m.role === 'system') {
+      if (typeof m.content === 'string') systemParts.push(m.content);
+      else {
+        for (const part of m.content) {
+          if (part.type === 'text') systemParts.push(part.text);
+        }
+      }
+      continue;
+    }
+    const role: 'user' | 'assistant' = m.role === 'assistant' ? 'assistant' : 'user';
+    let content: string | Array<Record<string, unknown>>;
+    if (typeof m.content === 'string') {
+      content = m.content;
+    } else {
+      content = m.content.map((part) => {
+        if (part.type === 'text') return { type: 'text', text: part.text };
+        const url = part.image_url.url;
+        const match = url.match(/^data:([^;]+);base64,(.*)$/s);
+        if (match) {
+          return {
+            type: 'image',
+            source: { type: 'base64', media_type: match[1], data: match[2] },
+          };
+        }
+        return { type: 'image', source: { type: 'url', url } };
+      });
+    }
+    const last = out[out.length - 1];
+    if (last && last.role === role) {
+      const prev =
+        typeof last.content === 'string'
+          ? [{ type: 'text', text: last.content }]
+          : last.content;
+      const next =
+        typeof content === 'string' ? [{ type: 'text', text: content }] : content;
+      last.content = [...prev, ...next];
+    } else {
+      out.push({ role, content });
+    }
+  }
+  if (out.length === 0) out.push({ role: 'user', content: '...' });
+  return { system: systemParts.filter(Boolean).join('\n\n'), messages: out };
+}
+
+function extractAnthropicText(data: unknown): string {
+  const content = (data as { content?: Array<{ type?: string; text?: string }> })?.content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .filter((block) => block?.type === 'text' && typeof block.text === 'string')
+    .map((block) => block.text)
+    .join('');
+}
+
+function extractCompletionText(data: unknown, format: 'openai' | 'anthropic'): string {
+  if (format === 'anthropic') return extractAnthropicText(data);
+  const d = data as {
+    choices?: Array<{
+      message?: { content?: string | Array<{ text?: string }> };
+      text?: string;
+    }>;
+  };
+  const content = d?.choices?.[0]?.message?.content;
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => (typeof part?.text === 'string' ? part.text : ''))
+      .join('');
+  }
+  return d?.choices?.[0]?.text ?? '';
+}
+
+// APIs that send no CORS headers: in dev/preview they go through the Vite proxy,
+// in a static/Android WebView build direct calls are attempted as a fallback
+// (works when the WebView bypasses CORS, e.g. allowUniversalAccessFromFileURLs).
+// Returns the direct and proxied base for the same endpoint, in the best order.
+function candidateBases(rawUrl: string): string[] {
+  const base = cleanBaseUrl(rawUrl);
+  const isNvidia = /^(?:https?:\/\/)?integrate\.api\.nvidia\.com(?:\/|$)/i.test(base) ||
+    /^\/api\/nvidia(?:\/|$)/i.test(base);
+  const isOpenAi = /^(?:https?:\/\/)?api\.openai\.com(?:\/|$)/i.test(base) ||
+    /^\/api\/openai(?:\/|$)/i.test(base);
+  if (!isNvidia && !isOpenAi) return [base];
+
+  let direct: string;
+  let proxied: string;
+  if (isNvidia) {
+    direct = /^\/api\/nvidia/i.test(base)
+      ? base.replace(/^\/api\/nvidia/i, 'https://integrate.api.nvidia.com')
+      : base.replace(/^(?:https?:\/\/)?integrate\.api\.nvidia\.com/i, 'https://integrate.api.nvidia.com');
+    proxied = base.replace(/^(?:https?:\/\/)?integrate\.api\.nvidia\.com/i, '/api/nvidia');
+  } else {
+    direct = /^\/api\/openai/i.test(base)
+      ? base.replace(/^\/api\/openai/i, 'https://api.openai.com')
+      : base.replace(/^(?:https?:\/\/)?api\.openai\.com/i, 'https://api.openai.com');
+    proxied = base.replace(/^(?:https?:\/\/)?api\.openai\.com/i, '/api/openai');
+  }
+
+  // Dev server: route CORS-less APIs through the Vite proxy built into `npm run dev`.
+  // Production build: call the API directly (the Android app's native CORS bypass
+  // handles it; fall back to a proxy if one exists, e.g. `vite preview`).
+  const ordered = import.meta.env.DEV ? [proxied, direct] : [direct, proxied];
+  return [...new Set(ordered)];
+}
+
+// Remembers which candidate base worked last for a given user-entered URL,
+// so a dead candidate isn't retried on every request.
+const preferredBaseByUrl = new Map<string, string>();
+
+function orderedBases(rawUrl: string): string[] {
+  const candidates = candidateBases(rawUrl);
+  const preferred = preferredBaseByUrl.get(rawUrl.trim());
+  if (preferred && candidates.includes(preferred)) {
+    return [preferred, ...candidates.filter((c) => c !== preferred)];
+  }
+  return candidates;
+}
+
+function rememberBase(rawUrl: string, base: string) {
+  preferredBaseByUrl.set(rawUrl.trim(), base);
+}
+
+function keepMostInformativeError(prev: unknown, next: unknown): unknown {
+  const prevIsApi =
+    prev instanceof Error && prev.message.startsWith('LLM API error');
+  if (prevIsApi) return prev;
+  return next;
 }
 
 /**
@@ -51,40 +350,167 @@ function sanitizeMessages(messages: OpenAIMessage[]): OpenAIMessage[] {
   });
 }
 
+function extractModelIds(data: unknown): string[] {
+  const root = data as Record<string, unknown> | undefined;
+  const list: unknown[] = Array.isArray(root?.data)
+    ? (root.data as unknown[])
+    : Array.isArray(root?.models)
+      ? (root.models as unknown[])
+      : Array.isArray(data)
+        ? (data as unknown[])
+        : [];
+  const ids = list
+    .map((item) => {
+      if (typeof item === 'string') return item.trim();
+      if (!item || typeof item !== 'object') return '';
+      const obj = item as Record<string, unknown>;
+      const value = obj.id ?? obj.name ?? obj.model;
+      return typeof value === 'string' ? value.trim() : '';
+    })
+    .map((id) => id.replace(/^models\//, ''))
+    .filter(Boolean);
+  return [...new Set(ids)];
+}
+
+export async function fetchAvailableModelsDetailed(
+  baseUrl: string,
+  apiKey?: string,
+  logOperation?: string,
+): Promise<{ models: string[]; error?: string; via?: string }> {
+  let lastError = '';
+  const recordError = (msg: string) => {
+    const isNetwork = (value: string) =>
+      /network error|failed to fetch|load failed|cors/i.test(value);
+    if (!lastError || (isNetwork(lastError) && !isNetwork(msg))) lastError = msg;
+  };
+  const logModels = (count: number) => {
+    if (!logOperation) return;
+    addRequestLog({
+      operation: logOperation,
+      status: 'success',
+      detail: `${count} model${count === 1 ? '' : 's'} available`,
+    });
+  };
+
+  for (const base of orderedBases(baseUrl)) {
+    const headers = apiHeaders(base, apiKey);
+    // Local KoboldCpp exposes /api/v1/model (single active model)
+    if (!hasApiVersionSuffix(base) && !isAnthropicBase(base) && isLocalBase(base)) {
+      try {
+        const res = await fetch(`${base}/api/v1/model`, { cache: 'no-store', headers });
+        if (res.ok) {
+          const data = await res.json().catch(() => null);
+          if (data?.result) {
+            rememberBase(baseUrl, base);
+            logModels(1);
+            return { models: [String(data.result)], via: base };
+          }
+        } else {
+          recordError(`HTTP ${res.status} from ${base}/api/v1/model`);
+        }
+      } catch (err) {
+        const msg = (err as Error)?.message || 'Network error';
+        recordError(
+          /failed to fetch|networkerror|load failed/i.test(msg)
+            ? `Network or CORS blocked (${base}/api/v1/model)`
+            : `${msg} (${base}/api/v1/model)`,
+        );
+      }
+    }
+
+    const modelsUrl = resolveApiEndpoint(base, 'models');
+    try {
+      const res = await fetch(modelsUrl, { cache: 'no-store', headers });
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        const ids = extractModelIds(data);
+        if (ids.length > 0) {
+          rememberBase(baseUrl, base);
+          logModels(ids.length);
+          return { models: ids, via: base };
+        }
+        recordError('Server answered but returned no model list (is this an API endpoint?)');
+      } else {
+        const errText = await res.text().catch(() => '');
+        recordError(summarizeApiError(res.status, res.statusText, errText));
+      }
+    } catch (err) {
+      const msg = (err as Error)?.message || 'Network error';
+      recordError(
+        /failed to fetch|networkerror|load failed/i.test(msg)
+          ? `Network or CORS blocked (${modelsUrl})`
+          : `${msg} (${modelsUrl})`,
+      );
+    }
+  }
+
+  const error = lastError || 'Connection failed (network or CORS blocked)';
+  if (logOperation) {
+    addRequestLog({ operation: logOperation, status: 'error', detail: error });
+  }
+  return { models: [], error };
+}
+
+export async function fetchAvailableModels(
+  baseUrl: string,
+  apiKey?: string,
+  logOperation?: string,
+): Promise<string[]> {
+  return (await fetchAvailableModelsDetailed(baseUrl, apiKey, logOperation)).models;
+}
+
 export async function checkKoboldModel(
   baseUrl: string,
   apiKey?: string,
-): Promise<{ online: boolean; model: string | null }> {
-  const base = cleanBaseUrl(baseUrl);
-  const headers: Record<string, string> = {};
-  if (apiKey?.trim()) {
-    headers['Authorization'] = `Bearer ${apiKey.trim()}`;
+  logOperation?: string,
+): Promise<{ online: boolean; model: string | null; error?: string }> {
+  const res = await fetchAvailableModelsDetailed(baseUrl, apiKey, logOperation);
+  if (res.models.length > 0) {
+    return { online: true, model: res.models[0] };
   }
+  return { online: false, model: null, error: res.error };
+}
 
-  try {
-    const res = await fetch(`${base}/api/v1/model`, { cache: 'no-store', headers });
-    if (res.ok) {
-      const data = await res.json();
-      if (data?.result) {
-        return { online: true, model: String(data.result) };
-      }
-    }
-  } catch {
-    // try OpenAI /v1/models fallback
-  }
+// Cache of auto-resolved model names (when Model Name is left blank).
+const autoModelCache = new Map<string, { name: string | null; ts: number }>();
+const AUTO_MODEL_TTL = 5 * 60_000;
 
-  try {
-    const res = await fetch(`${base}/v1/models`, { cache: 'no-store', headers });
-    if (res.ok) {
-      const data = await res.json();
-      const firstId = data?.data?.[0]?.id;
-      return { online: true, model: firstId ? String(firstId) : 'Connected' };
-    }
-  } catch {
-    // offline
-  }
+function pickAutoModel(models: string[]): string | null {
+  if (models.length === 0) return null;
+  // Skip non-chat models commonly listed by hosted APIs
+  // (embeddings, rerankers, guards, code-only, audio/image/video, etc.)
+  const skip =
+    /(embed|rerank|reward|guard|pii|detector|moderation|calibration|decider|safety|starcoder|codestral|code-|codex|coder|whisper|tts|audio|transcribe|speech|realtime|image|dall-?e|sora|video|diffusion|clip|parse|translate|search|deep-research|computer-use|music|voice|aqa|babbage|davinci|curie|text-similarity|text-search)/i;
+  const chat =
+    /(instruct|chat|kimi|minimax|qwen|glm|nemotron|llama|deepseek|mistral|gemma|gpt|claude|gemini|grok|command|nova|phi|mixtral|omni|inkling|laguna|step|yi-|internlm|baichuan|sonnet|opus|haiku|\bo[1-9](?=[-_]|$))/i;
+  const usable = models.filter((m) => !skip.test(m));
 
-  return { online: false, model: null };
+  const score = (m: string): number => {
+    let s = 0;
+    if (/(lightning|flash)/i.test(m)) s += 4;
+    else if (/(mini|nano)/i.test(m)) s += 3;
+    else if (/bolt/i.test(m)) s += 2;
+    if (/nemotron/i.test(m)) s += 1;
+    if (chat.test(m)) s += 1;
+    return s;
+  };
+
+  const ranked = [...usable].sort((a, b) => score(b) - score(a));
+  return ranked.find((m) => score(m) > 0) || usable[0] || models[0];
+}
+
+export async function resolveModelName(
+  baseUrl: string,
+  apiKey?: string,
+): Promise<string | null> {
+  const key = `${baseUrl.trim()}::${apiKey?.trim() || ''}`;
+  const cached = autoModelCache.get(key);
+  if (cached && Date.now() - cached.ts < AUTO_MODEL_TTL) return cached.name;
+  const models = await fetchAvailableModels(baseUrl, apiKey);
+  if (models.length === 0) return null;
+  const name = pickAutoModel(models);
+  autoModelCache.set(key, { name, ts: Date.now() });
+  return name;
 }
 
 function buildCompletionRequest(params: {
@@ -97,21 +523,48 @@ function buildCompletionRequest(params: {
 }) {
   const { baseUrl, messages, preset, apiKey, modelName, stream } = params;
   const base = cleanBaseUrl(baseUrl);
-  const isStrictOpenAi = /api\.openai\.com/i.test(base);
+  const sanitized = sanitizeMessages(messages);
 
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (apiKey?.trim()) {
-    headers['Authorization'] = `Bearer ${apiKey.trim()}`;
+  if (isAnthropicBase(base)) {
+    const headers = apiHeaders(base, apiKey, true);
+    const converted = toAnthropicMessages(sanitized);
+    const body: Record<string, unknown> = {
+      model: modelName?.trim() || 'claude-3-5-haiku-latest',
+      max_tokens: preset.max_tokens,
+      messages: converted.messages,
+      temperature: preset.temperature,
+      top_p: preset.top_p,
+      stream,
+    };
+    if (converted.system) body.system = converted.system;
+    if (preset.top_k > 0) body.top_k = preset.top_k;
+    if (preset.stopSequences.length > 0) body.stop_sequences = preset.stopSequences;
+    return {
+      endpoint: resolveApiEndpoint(base, 'messages'),
+      headers,
+      body,
+      format: 'anthropic' as const,
+    };
   }
 
+  const isStrictOpenAi = !isLocalBase(base);
+  const headers = apiHeaders(base, apiKey, true);
+  const model = modelName?.trim() || 'koboldcpp';
+  const isOpenAiReasoningModel =
+    /api\.openai\.com/i.test(base) && /^(?:o[1-9](?:-|$)|gpt-5(?:-|$))/i.test(model);
   const body: Record<string, unknown> = {
-    model: modelName?.trim() || 'koboldcpp',
-    messages: sanitizeMessages(messages),
-    temperature: preset.temperature,
-    top_p: preset.top_p,
-    max_tokens: preset.max_tokens,
+    model,
+    messages: sanitized,
     stream,
   };
+
+  if (isOpenAiReasoningModel) {
+    body.max_completion_tokens = preset.max_tokens;
+  } else {
+    body.temperature = preset.temperature;
+    body.top_p = preset.top_p;
+    body.max_tokens = preset.max_tokens;
+  }
 
   if (!isStrictOpenAi) {
     body.min_p = preset.min_p;
@@ -124,8 +577,12 @@ function buildCompletionRequest(params: {
     body.stop = preset.stopSequences;
   }
 
-  const endpoint = base.endsWith('/v1') ? `${base}/chat/completions` : `${base}/v1/chat/completions`;
-  return { endpoint, headers, body };
+  return {
+    endpoint: resolveApiEndpoint(base, 'chat/completions'),
+    headers,
+    body,
+    format: 'openai' as const,
+  };
 }
 
 export async function generateChatCompletion(params: {
@@ -136,30 +593,45 @@ export async function generateChatCompletion(params: {
   modelName?: string;
   signal?: AbortSignal;
 }): Promise<string> {
-  const { endpoint, headers, body } = buildCompletionRequest({ ...params, stream: false });
-
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(body),
-    signal: params.signal,
-  });
-
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(`LLM API error (${res.status}): ${errText || res.statusText}`);
+  const logModel = params.modelName?.trim() || 'Auto';
+  try {
+    const modelName =
+      params.modelName?.trim() ||
+      (await resolveModelName(params.baseUrl, params.apiKey)) ||
+      undefined;
+    let lastError: unknown = new Error('LLM API request failed');
+    for (const base of orderedBases(params.baseUrl)) {
+      const { endpoint, headers, body, format } = buildCompletionRequest({
+        ...params,
+        baseUrl: base,
+        modelName,
+        stream: false,
+      });
+      try {
+        const res = await postCompletionRequest(endpoint, headers, body, params.signal);
+        const data = await res.json();
+        rememberBase(params.baseUrl, base);
+        const text = extractCompletionText(data, format).trim();
+        addRequestLog({ operation: 'Chat request', model: logModel, status: 'success' });
+        return text;
+      } catch (err) {
+        if (params.signal?.aborted) throw err;
+        lastError = keepMostInformativeError(lastError, err);
+      }
+    }
+    throw lastError;
+  } catch (err) {
+    addRequestLog({
+      operation: 'Chat request',
+      model: logModel,
+      status: 'error',
+      detail: params.signal?.aborted ? 'Cancelled' : (err as Error)?.message || String(err),
+    });
+    throw err;
   }
-
-  const data = await res.json();
-  const content: string =
-    data?.choices?.[0]?.message?.content ??
-    data?.choices?.[0]?.text ??
-    '';
-
-  return content.trim();
 }
 
-export async function generateChatCompletionStream(params: {
+async function generateChatCompletionStreamInternal(params: {
   baseUrl: string;
   messages: OpenAIMessage[];
   preset: SamplerPreset;
@@ -169,27 +641,44 @@ export async function generateChatCompletionStream(params: {
   onDelta: (accumulated: string, chunk: string) => void;
 }): Promise<string> {
   const { onDelta, signal } = params;
-  const { endpoint, headers, body } = buildCompletionRequest({ ...params, stream: true });
+  const modelName =
+    params.modelName?.trim() ||
+    (await resolveModelName(params.baseUrl, params.apiKey)) ||
+    undefined;
+  let res: Response | null = null;
+  let format: 'openai' | 'anthropic' = 'openai';
+  let lastError: unknown = new Error('LLM API request failed');
+  for (const base of orderedBases(params.baseUrl)) {
+    const built = buildCompletionRequest({
+      ...params,
+      baseUrl: base,
+      modelName,
+      stream: true,
+    });
+    const { endpoint, headers, body } = built;
+    try {
+      const attempt = await postCompletionRequest(endpoint, headers, body, signal);
 
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(body),
-    signal,
-  });
+      const contentType = attempt.headers.get('content-type') || '';
+      if (contentType.includes('text/html')) {
+        throw new Error('LLM API error: unexpected HTML response (API proxy unavailable)');
+      }
 
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(`LLM API error (${res.status}): ${errText || res.statusText}`);
+      res = attempt;
+      format = built.format;
+      rememberBase(params.baseUrl, base);
+      break;
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      lastError = keepMostInformativeError(lastError, err);
+    }
   }
+  if (!res) throw lastError;
 
   const contentType = res.headers.get('content-type') || '';
   if (!res.body || !contentType.includes('text/event-stream')) {
     const data = await res.json();
-    const full: string =
-      data?.choices?.[0]?.message?.content ??
-      data?.choices?.[0]?.text ??
-      '';
+    const full = extractCompletionText(data, format);
     if (full) onDelta(full, full);
     return full.trim();
   }
@@ -216,6 +705,8 @@ export async function generateChatCompletionStream(params: {
       try {
         const parsed = JSON.parse(payload);
         const delta: string =
+          (parsed?.type === 'content_block_delta' ? parsed?.delta?.text : undefined) ??
+          (parsed?.type === 'content_block_start' ? parsed?.content_block?.text : undefined) ??
           parsed?.choices?.[0]?.delta?.content ??
           parsed?.choices?.[0]?.text ??
           '';
@@ -230,6 +721,33 @@ export async function generateChatCompletionStream(params: {
   }
 
   return accumulated.trim();
+}
+
+export async function generateChatCompletionStream(params: {
+  baseUrl: string;
+  messages: OpenAIMessage[];
+  preset: SamplerPreset;
+  apiKey?: string;
+  modelName?: string;
+  signal?: AbortSignal;
+  onDelta: (accumulated: string, chunk: string) => void;
+}): Promise<string> {
+  const logModel = params.modelName?.trim() || 'Auto';
+  try {
+    const result = await generateChatCompletionStreamInternal(params);
+    addRequestLog({ operation: 'Streaming request', model: logModel, status: 'success' });
+    return result;
+  } catch (err) {
+    addRequestLog({
+      operation: 'Streaming request',
+      model: logModel,
+      status: 'error',
+      detail: params.signal?.aborted
+        ? 'Cancelled'
+        : (err as Error)?.message || String(err),
+    });
+    throw err;
+  }
 }
 
 export interface AiCreateGroupAction {

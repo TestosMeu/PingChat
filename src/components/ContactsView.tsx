@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { MessageCircle, Pencil, Search, Upload, UserPlus, Users } from 'lucide-react';
+import { MessageCircle, Pencil, Search, Upload, UserPlus, Users } from './icons';
 import type { CharacterCard } from '../types';
 import { computeCharacterPresence, getMoodMeta } from '../utils/id';
 import { Avatar } from './Avatar';
@@ -76,10 +76,7 @@ export function ContactsView({
       <div className="scroll-list">
         {/* Quick actions row WeChat style */}
         <div className="chat-row" onClick={onOpenCreateGroup}>
-          <div
-            className="avatar-box"
-            style={{ width: 40, height: 40, background: 'var(--wechat-green)' }}
-          >
+          <div className="avatar-box quick-tile">
             <Users size={20} />
           </div>
           <div className="chat-row-body">
@@ -89,10 +86,7 @@ export function ContactsView({
         </div>
 
         <label className="chat-row" style={{ cursor: 'pointer' }}>
-          <div
-            className="avatar-box"
-            style={{ width: 40, height: 40, background: 'var(--info)' }}
-          >
+          <div className="avatar-box quick-tile info">
             <Upload size={18} />
           </div>
           <div className="chat-row-body">
@@ -115,7 +109,7 @@ export function ContactsView({
 
         {filtered.length === 0 ? (
           <div className="empty-state" style={{ padding: '32px 20px' }}>
-            <p style={{ fontSize: 13 }}>No contacts found.</p>
+            <p style={{ fontSize: 'calc(13px * var(--font-scale, 1))' }}>No contacts found.</p>
           </div>
         ) : (
           filtered.map((card) => {

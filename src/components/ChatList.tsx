@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Bell, BellOff, Eye, Flame, Pin, Plus, Search, Upload, UserPlus, Users, Zap } from 'lucide-react';
+import { Bell, BellOff, Eye, Flame, Pin, Plus, Search, Upload, UserPlus, Users, Zap } from './icons';
 import type { CharacterCard, ChatSession } from '../types';
 import { computeCharacterPresence, formatChatListTime, getMoodMeta } from '../utils/id';
 import { Avatar, GroupAvatar } from './Avatar';
@@ -190,8 +190,8 @@ export function ChatList({
       <div className="scroll-list">
         {filtered.length === 0 ? (
           <div className="empty-state" style={{ padding: '42px 20px' }}>
-            <p style={{ fontSize: 13.5 }}>No messages yet</p>
-            <p style={{ fontSize: 12 }}>Add a contact or create a group to start chatting.</p>
+            <p style={{ fontSize: 'calc(13.5px * var(--font-scale, 1))' }}>No messages yet</p>
+            <p style={{ fontSize: 'calc(12px * var(--font-scale, 1))' }}>Add a contact or create a group to start chatting.</p>
           </div>
         ) : (
           filtered.map((chat) => {
@@ -263,7 +263,7 @@ export function ChatList({
                       {chat.type === 'dm' && getMoodMeta(members[0]?.mood) && (
                         <span
                           title={`Mood: ${getMoodMeta(members[0]?.mood)!.label}`}
-                          style={{ fontSize: 12 }}
+                          style={{ fontSize: 'calc(12px * var(--font-scale, 1))' }}
                         >
                           {getMoodMeta(members[0]?.mood)!.emoji}
                         </span>

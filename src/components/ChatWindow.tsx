@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
+  ArrowDown,
   ArrowLeft,
   BellOff,
   Camera,
@@ -8,7 +9,7 @@ import {
   Copy,
   CornerUpLeft,
   Forward,
-  Image as ImageIcon,
+  ImageIcon,
   Mic,
   MoreHorizontal,
   Pencil,
@@ -25,12 +26,15 @@ import {
   UserPlus,
   Volume2,
   X,
-} from 'lucide-react';
+} from './icons';
 import type { CharacterCard, ChatMessage, ChatSession, StickerItem, UserPersona } from '../types';
 import { resizeImageToDataUrl } from '../utils/cardParser';
 import { createId, formatDividerTime, formatTimeShort, getMoodMeta } from '../utils/id';
 import { playNeuralVoice, stopVoiceAudio } from '../services/tts';
 import { Avatar, GroupAvatar } from './Avatar';
+import { askConfirm } from './ConfirmDialog';
+import { Dropdown } from './Dropdown';
+import { getUiScale } from '../utils/appearance';
 
 const QUICK_EMOJIS = ['😂', '❤️', '👍', '😮', '😢', '🔥'];
 
@@ -117,6 +121,7 @@ interface ChatWindowProps {
   defaultPersonaId: string;
   typingCharacter: CharacterCard | null;
   streamingState: { character: CharacterCard; bubbles: string[] } | null;
+  showFullReply?: boolean;
   isGenerating: boolean;
   isSummarizing: boolean;
   ttsBaseUrl: string;
@@ -158,6 +163,7 @@ export function ChatWindow({
   defaultPersonaId,
   typingCharacter,
   streamingState,
+  showFullReply = false,
   isGenerating,
   isSummarizing,
   ttsBaseUrl,
@@ -190,6 +196,8 @@ export function ChatWindow({
   const [editText, setEditText] = useState('');
   const [menuState, setMenuState] = useState<{
     msg: ChatMessage;
+    anchorX: number;
+    anchorY: number;
     x: number;
     y: number;
   } | null>(null);
@@ -211,13 +219,16 @@ export function ChatWindow({
   const [stickerTrayOpen, setStickerTrayOpen] = useState(false);
   const [pendingPhotoUrl, setPendingPhotoUrl] = useState<string | null>(null);
   const [voiceComposerText, setVoiceComposerText] = useState<string | null>(null);
+  const [showScrollDown, setShowScrollDown] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const messagesScrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const photoInputRef = useRef<HTMLInputElement>(null);
+  const draftsByChatRef = useRef<Record<string, string>>({});
   const typingTimeoutRef = useRef<number | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
 
   const members = chat.memberIds
     .map((id) => allCharacters.find((c) => c.id === id))
@@ -245,6 +256,9 @@ export function ChatWindow({
     const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     if (distFromBottom < 180) {
       messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+      setShowScrollDown(false);
+    } else if (chat.messages.length > 0) {
+      setShowScrollDown(true);
     }
   }, [
     chat.messages.length,
@@ -253,8 +267,9 @@ export function ChatWindow({
     streamingState?.bubbles[streamingState.bubbles.length - 1],
   ]);
 
-  // Reset local transient UI on chat change (and clear typing state cleanly)
+  // Reset local transient UI on chat change and restore any unsent draft for that chat
   useEffect(() => {
+    setDraft(draftsByChatRef.current[chat.id] || '');
     setReplyTo(null);
     setEditingId(null);
     setMenuState(null);
@@ -266,6 +281,8 @@ export function ChatWindow({
     setSearchQuery('');
     setLightboxUrl(null);
     setStickerTrayOpen(false);
+    setMediaMenuOpen(false);
+    setShowScrollDown(false);
     if (typingTimeoutRef.current) {
       window.clearTimeout(typingTimeoutRef.current);
       typingTimeoutRef.current = null;
@@ -280,7 +297,24 @@ export function ChatWindow({
     };
   }, [chat.id, onUserTypingChange]);
 
+  // Keep the composer textarea sized to its content (including after sending or switching chats)
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    if (!draft) {
+      el.style.height = '40px';
+      return;
+    }
+    el.style.height = 'auto';
+    const nextHeight = Math.min(160, Math.max(40, el.scrollHeight));
+    el.style.height = `${nextHeight}px`;
+  }, [draft, chat.id]);
+
+  const isNearBottom = (el: HTMLElement) =>
+    el.scrollHeight - el.scrollTop - el.clientHeight < 180;
+
   const handleDraftChange = (val: string) => {
+    draftsByChatRef.current[chat.id] = val;
     setDraft(val);
 
     // Notify parent about active typing ONLY when actually typing non-empty text (never just focusing the box)
@@ -308,6 +342,7 @@ export function ChatWindow({
       mentionQuery !== null
         ? draft.replace(/@([^\s@]*)$/, `@${targetName} `)
         : `${draft}${draft && !draft.endsWith(' ') ? ' ' : ''}@${targetName} `;
+    draftsByChatRef.current[chat.id] = replaced;
     setDraft(replaced);
     setMentionQuery(null);
     setMentionIndex(0);
@@ -344,6 +379,7 @@ export function ChatWindow({
     } else {
       onSendMessage(text, replyTo?.id);
     }
+    draftsByChatRef.current[chat.id] = '';
     setDraft('');
     setReplyTo(null);
     setMentionQuery(null);
@@ -353,17 +389,50 @@ export function ChatWindow({
     }
     onUserTypingChange(false);
     if (inputRef.current) {
-      inputRef.current.style.height = '38px';
+      inputRef.current.style.height = '40px';
     }
   };
 
   const openMessageMenu = (msg: ChatMessage, clientX: number, clientY: number) => {
-    const menuW = 225;
-    const menuH = 310;
-    const x = Math.min(Math.max(10, clientX - menuW / 2), window.innerWidth - menuW - 10);
-    const y = Math.min(Math.max(10, clientY - 20), window.innerHeight - menuH - 10);
-    setMenuState({ msg, x, y });
+    const scale = getUiScale();
+    setMenuState({
+      msg,
+      anchorX: clientX,
+      anchorY: clientY,
+      x: clientX / scale,
+      y: clientY / scale,
+    });
   };
+
+  // Clamp the message menu to the real rendered menu size so actions (like Delete)
+  // never fall off-screen for the last message.
+  useLayoutEffect(() => {
+    if (!menuState) return;
+    const el = menuRef.current;
+    if (!el) return;
+    const scale = getUiScale();
+    const margin = 10;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const maxVisualH = Math.max(160, vh - margin * 2);
+    // offsetWidth/Height ignore the opening transform animation, so use the
+    // settled layout size (converted from pre-zoom CSS px to visual pixels).
+    const w = Math.min(el.offsetWidth * scale, vw - margin * 2);
+    const h = Math.min(el.offsetHeight * scale, maxVisualH);
+    const xVisual = Math.min(
+      Math.max(margin, menuState.anchorX - w / 2),
+      Math.max(margin, vw - w - margin),
+    );
+    const yVisual = Math.min(
+      Math.max(margin, menuState.anchorY - 20),
+      Math.max(margin, vh - h - margin),
+    );
+    const x = xVisual / scale;
+    const y = yVisual / scale;
+    if (Math.abs(menuState.x - x) > 0.5 || Math.abs(menuState.y - y) > 0.5) {
+      setMenuState((prev) => (prev ? { ...prev, x, y } : prev));
+    }
+  }, [menuState]);
 
   const scrollToMessage = (id: string) => {
     const el = document.getElementById(`msg-${id}`);
@@ -409,7 +478,15 @@ export function ChatWindow({
           : dmChar?.statusText?.trim() || 'Online';
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
+    <div
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        height: '100%',
+        minHeight: 0,
+        position: 'relative',
+      }}
+    >
       {/* HEADER */}
       <div className="panel-header">
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
@@ -440,10 +517,10 @@ export function ChatWindow({
                   autoFocus
                   style={{
                     background: 'var(--bg-input)',
-                    border: '1px solid var(--wechat-green)',
+                    border: 'none',
                     borderRadius: 6,
                     padding: '4px 8px',
-                    fontSize: 14,
+                    fontSize: 'calc(14px * var(--font-scale, 1))',
                     fontWeight: 600,
                     maxWidth: 240,
                     width: '100%',
@@ -545,7 +622,7 @@ export function ChatWindow({
                 border: 'none',
                 outline: 'none',
                 background: 'transparent',
-                fontSize: 13.5,
+                fontSize: 'calc(13.5px * var(--font-scale, 1))',
               }}
             />
             <button
@@ -568,7 +645,7 @@ export function ChatWindow({
                   .reverse();
                 if (hits.length === 0) {
                   return (
-                    <div style={{ padding: '10px 14px', fontSize: 12.5, color: 'var(--text-muted)' }}>
+                    <div style={{ padding: '10px 14px', fontSize: 'calc(12.5px * var(--font-scale, 1))', color: 'var(--text-muted)' }}>
                       No matching messages found.
                     </div>
                   );
@@ -584,7 +661,7 @@ export function ChatWindow({
                       setSearchQuery('');
                     }}
                   >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 'calc(11.5px * var(--font-scale, 1))' }}>
                       <strong style={{ color: 'var(--wechat-green)' }}>{m.senderName}</strong>
                       <span style={{ color: 'var(--text-muted)' }}>
                         {formatDividerTime(m.timestamp)}
@@ -592,7 +669,7 @@ export function ChatWindow({
                     </div>
                     <div
                       style={{
-                        fontSize: 12.5,
+                        fontSize: 'calc(12.5px * var(--font-scale, 1))',
                         color: 'var(--text-primary)',
                         whiteSpace: 'nowrap',
                         overflow: 'hidden',
@@ -621,7 +698,7 @@ export function ChatWindow({
           }}
         >
           <Pin size={13} color="var(--wechat-green)" />
-          <span style={{ fontWeight: 600, fontSize: 11.5 }}>{currentPinned.senderName}:</span>
+          <span style={{ fontWeight: 600, fontSize: 'calc(11.5px * var(--font-scale, 1))' }}>{currentPinned.senderName}:</span>
           <span className="pinned-bar-text">{currentPinned.content}</span>
           {pinnedMessages.length > 1 && (
             <span className="pill-tag">
@@ -635,12 +712,16 @@ export function ChatWindow({
       <div
         className="messages-scroll"
         ref={messagesScrollRef}
+        onScroll={(e) => {
+          const nearBottom = isNearBottom(e.currentTarget);
+          setShowScrollDown((cur) => (cur === !nearBottom ? cur : !nearBottom));
+        }}
         style={(() => {
           const wp = chat.wallpaper !== undefined ? chat.wallpaper : globalWallpaper;
           if (!wp) return undefined;
           if (wp.startsWith('data:image/')) {
             return {
-              backgroundImage: `linear-gradient(rgba(0,0,0,0.32), rgba(0,0,0,0.32)), url(${wp})`,
+              backgroundImage: `linear-gradient(rgba(0,0,0,var(--wallpaper-dim, 0.32)), rgba(0,0,0,var(--wallpaper-dim, 0.32))), url(${wp})`,
               backgroundSize: 'cover',
               backgroundPosition: 'center',
             };
@@ -655,8 +736,8 @@ export function ChatWindow({
             ) : (
               <Avatar src={dmChar?.avatar} name={chatTitle} size={56} />
             )}
-            <div style={{ fontWeight: 600, fontSize: 15 }}>{chatTitle}</div>
-            <p style={{ fontSize: 12, color: 'var(--text-muted)', textAlign: 'center' }}>
+            <div style={{ fontWeight: 600, fontSize: 'calc(15px * var(--font-scale, 1))' }}>{chatTitle}</div>
+            <p style={{ fontSize: 'calc(12px * var(--font-scale, 1))', color: 'var(--text-muted)', textAlign: 'center' }}>
               {chat.type === 'dm'
                 ? `You added ${chatTitle} as a contact. Say hello to start chatting.`
                 : `Group chat created with ${members.length + 1} members.`}
@@ -722,7 +803,7 @@ export function ChatWindow({
                     style={{
                       margin: '4px 0',
                       color: 'var(--text-secondary)',
-                      fontSize: 11.5,
+                      fontSize: 'calc(11.5px * var(--font-scale, 1))',
                       maxWidth: '85%',
                       textAlign: 'center',
                     }}
@@ -772,26 +853,14 @@ export function ChatWindow({
                         <div
                           style={{
                             background: 'var(--bg-surface)',
-                            border: '1px solid var(--wechat-green)',
+                            border: 'none',
                             borderRadius: 10,
                             padding: 8,
                             width: '100%',
                             minWidth: 220,
                           }}
                         >
-                          <button
-            type="button"
-            className="icon-btn"
-            title="Stickers"
-            onClick={() => setStickerTrayOpen((o) => !o)}
-          >
-            <Smile
-              size={19}
-              color={stickerTrayOpen ? 'var(--wechat-green)' : undefined}
-            />
-          </button>
-
-          <textarea
+                          <textarea
                             value={editText}
                             onChange={(e) => setEditText(e.target.value)}
                             style={{
@@ -801,7 +870,7 @@ export function ChatWindow({
                               border: 'none',
                               outline: 'none',
                               resize: 'vertical',
-                              fontSize: 14,
+                              fontSize: 'calc(14px * var(--font-scale, 1))',
                             }}
                             autoFocus
                           />
@@ -871,7 +940,13 @@ export function ChatWindow({
                                 onClick={() => scrollToMessage(quotedMsg.id)}
                               >
                                 <div className="msg-quote-sender">{quotedMsg.senderName}</div>
-                                <div className="msg-quote-text">{quotedMsg.content}</div>
+                                <div
+                                  className={`msg-quote-text${
+                                    showFullReply && (!msg.kind || msg.kind === 'text') ? ' full' : ''
+                                  }`}
+                                >
+                                  {quotedMsg.content}
+                                </div>
                               </div>
                             )}
                             {!quotedMsg && msg.crossChatQuote && (
@@ -879,7 +954,13 @@ export function ChatWindow({
                                 <div className="msg-quote-sender">
                                   {msg.crossChatQuote.chatTitle} · {msg.crossChatQuote.senderName}
                                 </div>
-                                <div className="msg-quote-text">{msg.crossChatQuote.content}</div>
+                                <div
+                                  className={`msg-quote-text${
+                                    showFullReply && (!msg.kind || msg.kind === 'text') ? ' full' : ''
+                                  }`}
+                                >
+                                  {msg.crossChatQuote.content}
+                                </div>
                               </div>
                             )}
                             {msg.kind === 'voice' ? (
@@ -933,7 +1014,7 @@ export function ChatWindow({
                                       <span style={{ height: playingVoiceId === msg.id ? 7 : 14 }} />
                                       <span style={{ height: playingVoiceId === msg.id ? 12 : 7 }} />
                                     </span>
-                                    <span style={{ fontSize: 12.5, fontWeight: 600 }}>
+                                    <span style={{ fontSize: '0.86em', fontWeight: 600 }}>
                                       {loadingVoiceId === msg.id
                                         ? '...'
                                         : `${msg.durationSec ?? 5}"`}
@@ -942,7 +1023,7 @@ export function ChatWindow({
                                   <button
                                     type="button"
                                     style={{
-                                      fontSize: 10.5,
+                                      fontSize: '0.72em',
                                       opacity: 0.78,
                                       padding: '2px 5px',
                                       borderRadius: 4,
@@ -973,7 +1054,7 @@ export function ChatWindow({
                                       onClick={() => setLightboxUrl(msg.photoDataUrl || null)}
                                     />
                                     {msg.content.trim() && (
-                                      <div style={{ fontSize: 13.5, paddingTop: 2 }}>
+                                      <div style={{ fontSize: '0.93em', paddingTop: 2 }}>
                                         {msg.content}
                                       </div>
                                     )}
@@ -1125,6 +1206,20 @@ export function ChatWindow({
         <div ref={messagesEndRef} />
       </div>
 
+      {showScrollDown && chat.messages.length > 0 && (
+        <button
+          type="button"
+          className="scroll-bottom-btn"
+          title="Jump to latest messages"
+          onClick={() => {
+            messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+            setShowScrollDown(false);
+          }}
+        >
+          <ArrowDown size={16} />
+        </button>
+      )}
+
       {/* COMPOSER (or Read-Only Spy Bar for Character-to-Character DMs) */}
       {chat.type === 'char_dm' ? (
         <div
@@ -1137,7 +1232,7 @@ export function ChatWindow({
             padding: '10px 14px',
           }}
         >
-          <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+          <span style={{ fontSize: 'calc(12.5px * var(--font-scale, 1))', color: 'var(--text-secondary)' }}>
             👁️ Observing private chat between{' '}
             <strong>{members.map((m) => m.alias || m.name).join(' & ')}</strong>
           </span>
@@ -1176,7 +1271,7 @@ export function ChatWindow({
                 {opt.id === '__all__' ? (
                   <div
                     className="avatar-box"
-                    style={{ width: 26, height: 26, fontSize: 11, background: 'var(--wechat-green)' }}
+                    style={{ width: 26, height: 26, fontSize: 'calc(11px * var(--font-scale, 1))', background: 'var(--wechat-green)' }}
                   >
                     @
                   </div>
@@ -1192,7 +1287,7 @@ export function ChatWindow({
         {replyTo && (
           <div className="reply-preview-bar">
             <div style={{ minWidth: 0, flex: 1 }}>
-              <div style={{ fontWeight: 600, fontSize: 11.5 }}>Replying to {replyTo.senderName}</div>
+              <div style={{ fontWeight: 600, fontSize: 'calc(11.5px * var(--font-scale, 1))' }}>Replying to {replyTo.senderName}</div>
               <div
                 style={{
                   color: 'var(--text-secondary)',
@@ -1213,7 +1308,7 @@ export function ChatWindow({
         {!replyTo && pendingPrivateReply && (
           <div className="reply-preview-bar">
             <div style={{ minWidth: 0, flex: 1 }}>
-              <div style={{ fontWeight: 600, fontSize: 11.5 }}>
+              <div style={{ fontWeight: 600, fontSize: 'calc(11.5px * var(--font-scale, 1))' }}>
                 Replying privately · {pendingPrivateReply.chatTitle} ({pendingPrivateReply.senderName})
               </div>
               <div
@@ -1241,7 +1336,7 @@ export function ChatWindow({
                 alt="Attached preview"
                 style={{ width: 44, height: 44, objectFit: 'cover', borderRadius: 6, flexShrink: 0 }}
               />
-              <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+              <div style={{ fontSize: 'calc(12px * var(--font-scale, 1))', color: 'var(--text-secondary)' }}>
                 Photo attached — add a message or press Send
               </div>
             </div>
@@ -1272,7 +1367,7 @@ export function ChatWindow({
                 marginBottom: 8,
               }}
             >
-              <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>
+              <span style={{ fontSize: 'calc(12px * var(--font-scale, 1))', fontWeight: 600, color: 'var(--text-secondary)' }}>
                 Stickers ({stickers.length})
               </span>
               <label className="btn btn-secondary btn-sm" style={{ cursor: 'pointer' }}>
@@ -1313,7 +1408,7 @@ export function ChatWindow({
               </label>
             </div>
             {stickers.length === 0 ? (
-              <p style={{ fontSize: 12, color: 'var(--text-muted)', padding: '6px 0' }}>
+              <p style={{ fontSize: 'calc(12px * var(--font-scale, 1))', color: 'var(--text-muted)', padding: '6px 0' }}>
                 No stickers yet. Click &quot;Add Sticker&quot; to upload PNG, WebP, or GIF stickers.
               </p>
             ) : (
@@ -1346,7 +1441,7 @@ export function ChatWindow({
           <div style={{ position: 'relative' }}>
             <button
               type="button"
-              className="icon-btn"
+              className="icon-btn composer-tool"
               title="Attach Photo or Voice"
               onClick={() => setMediaMenuOpen((o) => !o)}
             >
@@ -1384,7 +1479,7 @@ export function ChatWindow({
 
           <button
             type="button"
-            className="icon-btn"
+            className="icon-btn composer-tool"
             title="Stickers"
             onClick={() => setStickerTrayOpen((o) => !o)}
           >
@@ -1401,16 +1496,10 @@ export function ChatWindow({
             placeholder={
               pendingPhotoUrl
                 ? 'Add a message with your photo (optional)...'
-                : chat.type === 'group'
-                  ? 'Type a message... (use @ to mention)'
-                  : 'Type a message...'
+                : 'Message...'
             }
             value={draft}
-            onChange={(e) => {
-              handleDraftChange(e.target.value);
-              e.target.style.height = '38px';
-              e.target.style.height = `${Math.min(120, e.target.scrollHeight)}px`;
-            }}
+            onChange={(e) => handleDraftChange(e.target.value)}
             onPaste={(e) => {
               const items = e.clipboardData?.items;
               if (!items) return;
@@ -1462,7 +1551,9 @@ export function ChatWindow({
                     const tokenName = token.slice(1).trim().toLowerCase();
                     if (knownNames.includes(tokenName)) {
                       e.preventDefault();
-                      setDraft(draft.slice(0, draft.length - token.length));
+                      const next = draft.slice(0, draft.length - token.length);
+                      draftsByChatRef.current[chat.id] = next;
+                      setDraft(next);
                       return;
                     }
                   }
@@ -1475,14 +1566,26 @@ export function ChatWindow({
               }
             }}
           />
-          <button
-            className="send-btn"
-            disabled={!draft.trim() && !pendingPhotoUrl}
-            onClick={handleSend}
-            title="Send"
-          >
-            <Send size={16} />
-          </button>
+          {isGenerating && !draft.trim() && !pendingPhotoUrl ? (
+            <button
+              type="button"
+              className="send-btn stop"
+              onClick={onStopGeneration}
+              title="Stop generating"
+            >
+              <Square size={14} fill="currentColor" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="send-btn"
+              disabled={!draft.trim() && !pendingPhotoUrl}
+              onClick={handleSend}
+              title="Send"
+            >
+              <Send size={16} />
+            </button>
+          )}
         </div>
       </div>
       )}
@@ -1492,8 +1595,13 @@ export function ChatWindow({
         <>
           <div className="msg-menu-backdrop" onClick={() => setMenuState(null)} />
           <div
+            ref={menuRef}
             className="msg-context-menu"
-            style={{ top: menuState.y, left: menuState.x }}
+            style={{
+              top: menuState.y,
+              left: menuState.x,
+              maxHeight: Math.max(160, window.innerHeight - 20) / getUiScale(),
+            }}
           >
             <div className="emoji-bar">
               {QUICK_EMOJIS.map((em) => (
@@ -1765,10 +1873,16 @@ export function ChatWindow({
                 <button
                   className="btn btn-danger btn-sm"
                   onClick={() => {
-                    if (confirm('Clear all messages in this chat?')) {
-                      onClearChat();
-                      setDetailsOpen(false);
-                    }
+                    void askConfirm('Clear all messages in this chat?', {
+                      title: 'Clear Chat',
+                      confirmLabel: 'Clear Messages',
+                      danger: true,
+                    }).then((ok) => {
+                      if (ok) {
+                        onClearChat();
+                        setDetailsOpen(false);
+                      }
+                    });
                   }}
                 >
                   Clear Chat
@@ -1776,10 +1890,16 @@ export function ChatWindow({
                 <button
                   className="btn btn-danger btn-sm"
                   onClick={() => {
-                    if (confirm('Delete this chat permanently?')) {
-                      onDeleteChat();
-                      setDetailsOpen(false);
-                    }
+                    void askConfirm('Delete this chat permanently?', {
+                      title: 'Delete Chat',
+                      confirmLabel: 'Delete',
+                      danger: true,
+                    }).then((ok) => {
+                      if (ok) {
+                        onDeleteChat();
+                        setDetailsOpen(false);
+                      }
+                    });
                   }}
                 >
                   Delete Chat
@@ -1787,7 +1907,7 @@ export function ChatWindow({
               </div>
 
               {/* Collapsible Advanced / Context section so Chat Info stays clean like a real messenger */}
-              <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 10 }}>
+              <div style={{ paddingTop: 10 }}>
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
@@ -1817,19 +1937,17 @@ export function ChatWindow({
 
                     <div className="field">
                       <label>Your Persona in This Chat</label>
-                      <select
+                      <Dropdown
                         value={chat.personaId || ''}
-                        onChange={(e) =>
-                          onUpdateChat({ personaId: e.target.value || undefined })
+                        options={[
+                          { value: '', label: 'Default Persona' },
+                          ...personas.map((p) => ({ value: p.id, label: p.name })),
+                        ]}
+                        onChange={(next) =>
+                          onUpdateChat({ personaId: next || undefined })
                         }
-                      >
-                        <option value="">Default Persona</option>
-                        {personas.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.name}
-                          </option>
-                        ))}
-                      </select>
+                        ariaLabel="Your persona in this chat"
+                      />
                     </div>
 
                     <div className="field">
@@ -1894,26 +2012,14 @@ export function ChatWindow({
                           {isSummarizing ? 'Updating...' : 'Update Memory'}
                         </button>
                       </label>
-                      <button
-            type="button"
-            className="icon-btn"
-            title="Stickers"
-            onClick={() => setStickerTrayOpen((o) => !o)}
-          >
-            <Smile
-              size={19}
-              color={stickerTrayOpen ? 'var(--wechat-green)' : undefined}
-            />
-          </button>
-
-          <textarea
+                      <textarea
                         placeholder="Key facts, events, promises, or inside jokes remembered across the conversation..."
                         value={chat.chatMemory}
                         onChange={(e) => onUpdateChat({ chatMemory: e.target.value })}
                         style={{ minHeight: 96 }}
                       />
                       {chat.lastSummarizedAt && (
-                        <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                        <span style={{ fontSize: 'calc(11px * var(--font-scale, 1))', color: 'var(--text-muted)' }}>
                           Last updated at {formatTimeShort(chat.lastSummarizedAt)}
                         </span>
                       )}
@@ -1921,23 +2027,11 @@ export function ChatWindow({
 
                     <div className="field">
                       <label>Custom Prompt Override (optional)</label>
-                      <button
-            type="button"
-            className="icon-btn"
-            title="Stickers"
-            onClick={() => setStickerTrayOpen((o) => !o)}
-          >
-            <Smile
-              size={19}
-              color={stickerTrayOpen ? 'var(--wechat-green)' : undefined}
-            />
-          </button>
-
-          <textarea
+                      <textarea
                         placeholder="Overrides the global system prompt for this chat only..."
                         value={chat.customSystemPrompt || ''}
                         onChange={(e) => onUpdateChat({ customSystemPrompt: e.target.value })}
-                        style={{ minHeight: 64, fontFamily: 'monospace', fontSize: 12 }}
+                        style={{ minHeight: 64, fontFamily: 'monospace', fontSize: 'calc(12px * var(--font-scale, 1))' }}
                       />
                     </div>
                   </div>
@@ -1961,19 +2055,7 @@ export function ChatWindow({
             <div className="modal-body">
               <div className="field" style={{ marginBottom: 0 }}>
                 <label>What do you say in the voice note?</label>
-                <button
-            type="button"
-            className="icon-btn"
-            title="Stickers"
-            onClick={() => setStickerTrayOpen((o) => !o)}
-          >
-            <Smile
-              size={19}
-              color={stickerTrayOpen ? 'var(--wechat-green)' : undefined}
-            />
-          </button>
-
-          <textarea
+                <textarea
                   autoFocus
                   placeholder="e.g. Heyyy just got home, you free tonight?"
                   value={voiceComposerText}

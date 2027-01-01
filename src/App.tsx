@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Building2, Compass, Layers, MessageCircle, Settings, Users } from 'lucide-react';
+import { Building2, Compass, Layers, MessageCircle, Settings, Users } from './components/icons';
 import { Avatar } from './components/Avatar';
 import { ChatList } from './components/ChatList';
 import { ChatWindow } from './components/ChatWindow';
 import { ContactsView } from './components/ContactsView';
 import { CharacterEditorModal, CreateGroupModal, ForwardModal } from './components/Modals';
+import { ConfirmHost } from './components/ConfirmDialog';
+import { PromptHost } from './components/PromptDialog';
 import { MomentsView } from './components/MomentsView';
 import { SessionsView } from './components/SessionsView';
 import { SettingsView } from './components/SettingsView';
@@ -58,9 +60,11 @@ import type {
 import { parseCharacterCardFile } from './utils/cardParser';
 import { createId } from './utils/id';
 import { getLocalModeAddon } from './utils/localAddon';
+import { applyAppearance } from './utils/appearance';
 import {
   playNotificationChime,
   playTypingTick,
+  registerNotificationServiceWorker,
   sendBrowserNotification,
   unlockAudio,
 } from './utils/sound';
@@ -230,7 +234,11 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<MainTab>('chats');
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const [activeSceneId, setActiveSceneId] = useState<string | null>(null);
-  const [koboldStatus, setKoboldStatus] = useState<{ online: boolean; model: string | null }>({
+  const [koboldStatus, setKoboldStatus] = useState<{
+    online: boolean;
+    model: string | null;
+    error?: string;
+  }>({
     online: false,
     model: null,
   });
@@ -377,10 +385,25 @@ export default function App() {
     };
   }, [hydrated]);
 
-  // Apply theme to document root
+  // Apply theme, accent color, chat typography and wallpaper dimming to the document root
   useEffect(() => {
-    document.documentElement.setAttribute('data-theme', state.settings.theme);
-  }, [state.settings.theme]);
+    const apply = () => applyAppearance(state.settings);
+    apply();
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = () => {
+      if (state.settings.theme === 'system') applyAppearance(state.settings);
+    };
+    media.addEventListener?.('change', onChange);
+    return () => media.removeEventListener?.('change', onChange);
+  }, [
+    state.settings.theme,
+    state.settings.accentColor,
+    state.settings.chatFontSize,
+    state.settings.uiScale,
+    state.settings.textScale,
+    state.settings.wallpaperDim,
+  ]);
 
   // Ensure every session always has at least the default "Office" real-world scene
   useEffect(() => {
@@ -469,10 +492,11 @@ export default function App() {
   }, [state, hydrated]);
 
   // Check LLM backend status on boot & when URL/key changes
-  const testKobold = useCallback(async () => {
+  const testKobold = useCallback(async (logResult = false) => {
     const res = await checkKoboldModel(
       stateRef.current.settings.koboldUrl,
       stateRef.current.settings.apiKey,
+      logResult ? 'Connection test' : undefined,
     );
     setKoboldStatus(res);
   }, []);
@@ -482,7 +506,7 @@ export default function App() {
     testKobold();
     const interval = window.setInterval(testKobold, 25_000);
     return () => window.clearInterval(interval);
-  }, [hydrated, state.settings.koboldUrl, testKobold]);
+  }, [hydrated, state.settings.koboldUrl, state.settings.apiKey, testKobold]);
 
   // Helper to update state with fresh updatedAt
   const updateState = useCallback((updater: (prev: AppState) => AppState) => {
@@ -501,6 +525,47 @@ export default function App() {
     },
     [updateState],
   );
+
+  // Register service worker for notifications and route notification taps to the right chat
+  useEffect(() => {
+    void registerNotificationServiceWorker();
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const onWorkerMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: string; chatId?: string } | null;
+      if (data?.type !== 'PINGCHAT_OPEN_CHAT' || !data.chatId) return;
+      const chatId = data.chatId;
+      if (!stateRef.current.chats.some((c) => c.id === chatId)) return;
+      setActiveTab('chats');
+      setActiveChatId(chatId);
+      updateChatById(chatId, (c) => ({ ...c, unreadCount: 0 }));
+    };
+    navigator.serviceWorker.addEventListener('message', onWorkerMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', onWorkerMessage);
+  }, [updateChatById]);
+
+  // Open a chat when launched from a notification link (?openChat=...)
+  useEffect(() => {
+    if (!hydrated) return;
+    const params = new URLSearchParams(window.location.search);
+    const chatId = params.get('openChat');
+    if (!chatId) return;
+    if (stateRef.current.chats.some((c) => c.id === chatId)) {
+      setActiveTab('chats');
+      setActiveChatId(chatId);
+      updateChatById(chatId, (c) => ({ ...c, unreadCount: 0 }));
+    }
+    params.delete('openChat');
+    const qs = params.toString();
+    try {
+      window.history.replaceState(
+        {},
+        '',
+        `${window.location.pathname}${qs ? `?${qs}` : ''}${window.location.hash}`,
+      );
+    } catch {
+      // ignore history failures in restricted WebViews
+    }
+  }, [hydrated, updateChatById]);
 
   // Stop any running generation for a chat
   const stopGeneration = useCallback((chatId: string) => {
@@ -536,11 +601,17 @@ export default function App() {
         if (stateRef.current.settings.behavior.notificationSoundEnabled) {
           playNotificationChime();
         }
-        sendBrowserNotification(title, preview, () => {
-          setActiveTab('chats');
-          setActiveChatId(targetChatId);
-          updateChatById(targetChatId, (c) => ({ ...c, unreadCount: 0 }));
-        });
+        if (stateRef.current.settings.notificationsEnabled !== false) {
+          sendBrowserNotification(title, preview, {
+            chatId: targetChatId,
+            tag: `pingchat-chat-${targetChatId}`,
+            onClick: () => {
+              setActiveTab('chats');
+              setActiveChatId(targetChatId);
+              updateChatById(targetChatId, (c) => ({ ...c, unreadCount: 0 }));
+            },
+          });
+        }
       };
 
       for (const action of actions) {
@@ -1554,11 +1625,17 @@ export default function App() {
             if (stateRef.current.settings.behavior.notificationSoundEnabled) {
               playNotificationChime();
             }
-            sendBrowserNotification(title, preview, () => {
-              setActiveTab('chats');
-              setActiveChatId(chatId);
-              updateChatById(chatId, (c) => ({ ...c, unreadCount: 0 }));
-            });
+            if (stateRef.current.settings.notificationsEnabled !== false) {
+              sendBrowserNotification(title, preview, {
+                chatId,
+                tag: `pingchat-chat-${chatId}`,
+                onClick: () => {
+                  setActiveTab('chats');
+                  setActiveChatId(chatId);
+                  updateChatById(chatId, (c) => ({ ...c, unreadCount: 0 }));
+                },
+              });
+            }
           }
         }
       }
@@ -2820,6 +2897,25 @@ export default function App() {
   const worldUnread = worldScenes.reduce((sum, s) => sum + s.unreadCount, 0);
   const activeChat = sessionChats.find((c) => c.id === activeChatId) || null;
   const totalUnread = sessionChats.reduce((sum, c) => sum + c.unreadCount, 0);
+
+  // Keep the installed app / browser app badge in sync with unread chats
+  useEffect(() => {
+    if (typeof navigator === 'undefined') return;
+    const nav = navigator as Navigator & {
+      setAppBadge?: (count?: number) => Promise<void>;
+      clearAppBadge?: () => Promise<void>;
+    };
+    try {
+      if (totalUnread > 0 && typeof nav.setAppBadge === 'function') {
+        void nav.setAppBadge(totalUnread).catch(() => {});
+      } else if (totalUnread === 0 && typeof nav.clearAppBadge === 'function') {
+        void nav.clearAppBadge().catch(() => {});
+      }
+    } catch {
+      // Badge API not supported in this browser/WebView
+    }
+  }, [totalUnread]);
+
   const activePersona =
     state.personas.find((p) => p.id === state.settings.activePersonaId) || state.personas[0];
 
@@ -3280,6 +3376,7 @@ export default function App() {
             defaultPersonaId={state.settings.activePersonaId}
             typingCharacter={typingCharByChat[activeChat.id] || null}
             streamingState={streamingByChat[activeChat.id] || null}
+            showFullReply={state.settings.showFullReply === true}
             isGenerating={Boolean(generatingChats[activeChat.id])}
             isSummarizing={Boolean(summarizingChats[activeChat.id])}
             ttsBaseUrl={state.settings.ttsUrl?.trim() || ''}
@@ -3597,6 +3694,9 @@ export default function App() {
           }}
         />
       )}
+
+      <ConfirmHost />
+      <PromptHost />
 
       {toast && (
         <div

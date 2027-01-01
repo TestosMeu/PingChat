@@ -1,5 +1,6 @@
 import { createDefaultState, DEFAULT_BEHAVIOR, DEFAULT_PRESETS, DEFAULT_PROMPTS } from '../defaults';
-import type { AppState } from '../types';
+import type { ApiMode, ApiPreset, AppState } from '../types';
+import { resolveProvider } from '../utils/providers';
 
 const LOCAL_STORAGE_KEY = 'rp-phone-ui-state-v1';
 const SYNC_CLIENT_ID = `cli-${Math.random().toString(36).slice(2, 10)}-${Date.now().toString(36)}`;
@@ -58,6 +59,70 @@ function mergeWithDefaults(parsed: Partial<AppState> | null | undefined): AppSta
       ? parsed.settings.activePersonaId
       : personas[0].id;
 
+  const koboldUrl =
+    typeof parsed.settings?.koboldUrl === 'string' && parsed.settings.koboldUrl.trim()
+      ? parsed.settings.koboldUrl.trim()
+      : '/kobold';
+  const apiKey = typeof parsed.settings?.apiKey === 'string' ? parsed.settings.apiKey : '';
+  const modelName =
+    typeof parsed.settings?.modelName === 'string' ? parsed.settings.modelName : '';
+  const resolvedProvider = resolveProvider(parsed.settings?.providerId, koboldUrl);
+
+  const rawApiPresets = Array.isArray(parsed.settings?.apiPresets)
+    ? parsed.settings.apiPresets
+    : [];
+  const cleanedApiPresets: ApiPreset[] = rawApiPresets.flatMap((raw, index) => {
+    if (!raw || typeof raw !== 'object') return [];
+    const rawPreset = raw as Partial<ApiPreset>;
+    const ur =
+      typeof rawPreset.koboldUrl === 'string' && rawPreset.koboldUrl.trim()
+        ? rawPreset.koboldUrl.trim()
+        : '/kobold';
+    const provider = resolveProvider(rawPreset.providerId, ur);
+    const rawMode: ApiMode | undefined =
+      rawPreset.mode === 'local' || rawPreset.mode === 'api' ? rawPreset.mode : undefined;
+    return [
+      {
+        id:
+          typeof rawPreset.id === 'string' && rawPreset.id.trim()
+            ? rawPreset.id.trim()
+            : `api-preset-${index}`,
+        name:
+          typeof rawPreset.name === 'string' && rawPreset.name.trim()
+            ? rawPreset.name.trim()
+            : provider.label,
+        providerId: provider.id,
+        mode: provider.id === 'custom' ? rawMode || 'api' : provider.mode,
+        koboldUrl: ur,
+        apiKey: typeof rawPreset.apiKey === 'string' ? rawPreset.apiKey : '',
+        modelName: typeof rawPreset.modelName === 'string' ? rawPreset.modelName : '',
+      },
+    ];
+  });
+  const apiPresets: ApiPreset[] =
+    cleanedApiPresets.length > 0
+      ? cleanedApiPresets
+      : [
+          {
+            id: 'api-default',
+            name: `${resolvedProvider.label}${
+              resolvedProvider.mode === 'local' && resolvedProvider.id !== 'koboldcpp'
+                ? ' (Local)'
+                : ''
+            }`,
+            providerId: resolvedProvider.id,
+            mode: resolvedProvider.mode,
+            koboldUrl,
+            apiKey,
+            modelName,
+          },
+        ];
+  const activeApiPresetId =
+    parsed.settings?.activeApiPresetId &&
+    apiPresets.some((p) => p.id === parsed.settings?.activeApiPresetId)
+      ? parsed.settings.activeApiPresetId
+      : apiPresets[0].id;
+
   // Migrate or normalize RP Sessions (preserves all existing chats in "Main Session" on first load)
   let sessions = Array.isArray(parsed.sessions) && parsed.sessions.length > 0 ? parsed.sessions : null;
   let activeSessionId = parsed.activeSessionId;
@@ -94,10 +159,48 @@ function mergeWithDefaults(parsed: Partial<AppState> | null | undefined): AppSta
     stickers: Array.isArray(parsed.stickers) ? parsed.stickers : [],
     settings: {
       ...(parsed.settings ?? {}),
-      theme: parsed.settings?.theme === 'light' ? 'light' : 'dark',
-      koboldUrl: typeof parsed.settings?.koboldUrl === 'string' && parsed.settings.koboldUrl.trim()
-        ? parsed.settings.koboldUrl.trim()
-        : '/kobold',
+      theme:
+        parsed.settings?.theme === 'light' || parsed.settings?.theme === 'system'
+          ? parsed.settings.theme
+          : 'dark',
+      accentColor: ['emerald', 'teal', 'blue', 'violet', 'rose', 'amber'].includes(
+        parsed.settings?.accentColor || '',
+      )
+        ? parsed.settings?.accentColor
+        : 'emerald',
+      chatFontSize: ['compact', 'comfortable', 'large'].includes(
+        parsed.settings?.chatFontSize || '',
+      )
+        ? parsed.settings?.chatFontSize
+        : 'comfortable',
+      uiScale:
+        typeof parsed.settings?.uiScale === 'number' &&
+        Number.isFinite(parsed.settings.uiScale)
+          ? Math.max(80, Math.min(140, Math.round(parsed.settings.uiScale)))
+          : 100,
+      textScale:
+        typeof parsed.settings?.textScale === 'number' &&
+        Number.isFinite(parsed.settings.textScale)
+          ? Math.max(80, Math.min(140, Math.round(parsed.settings.textScale)))
+          : 100,
+      showFullReply: parsed.settings?.showFullReply === true,
+      wallpaperDim:
+        typeof parsed.settings?.wallpaperDim === 'number' &&
+        Number.isFinite(parsed.settings.wallpaperDim)
+          ? Math.max(0, Math.min(70, parsed.settings.wallpaperDim))
+          : 32,
+      notificationsEnabled: parsed.settings?.notificationsEnabled !== false,
+      apiMode: resolvedProvider.id === 'custom'
+        ? parsed.settings?.apiMode === 'local'
+          ? 'local'
+          : 'api'
+        : resolvedProvider.mode,
+      providerId: resolvedProvider.id,
+      apiPresets,
+      activeApiPresetId,
+      koboldUrl,
+      apiKey,
+      modelName,
       activePresetId:
         parsed.settings?.activePresetId && presets.some((p) => p.id === parsed.settings?.activePresetId)
           ? parsed.settings.activePresetId

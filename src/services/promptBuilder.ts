@@ -843,9 +843,15 @@ If ${macros.char} actually sends a message on their phone during this scene, app
         selectedHints.push(
           `If this private DM with ${otherCharInDm.name} has naturally wrapped up, reply ONLY [[SKIP]].`,
         );
-      } else if (isGroup && allowGroupSkip && allMembers.length > 1 && !isDirectlyAddressed(lastNonSystem, character)) {
+      } else if (
+        isGroup &&
+        allowGroupSkip &&
+        allMembers.length > 1 &&
+        !isDirectlyAddressed(lastNonSystem, character) &&
+        !isGroupTopicHot(lastNonSystem, allMembers).hot
+      ) {
         selectedHints.push(
-          `Someone else already replied and you weren't tagged. Chime in if ${macros.char} has something to say, or reply ONLY [[SKIP]].`,
+          `You weren't tagged in the last message. Stay in the flow: if ${macros.char} has any natural reaction, tease, or comment, send 1-2 short bubbles. Only reply ONLY [[SKIP]] if ${macros.char} truly has nothing to add.`,
         );
       } else if (
         !isScene &&

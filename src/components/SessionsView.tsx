@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { Check, Copy, Layers, Pause, Pencil, Play, Plus, Trash2, Users, X } from 'lucide-react';
+import { Check, Copy, Layers, Pause, Pencil, Play, Plus, Trash2, Users, X } from './icons';
 import type { CharacterCard, RpSession, UserPersona } from '../types';
 import { formatTimeShort } from '../utils/id';
 import { Avatar } from './Avatar';
+import { Dropdown } from './Dropdown';
 
 interface SessionsViewProps {
   sessions: RpSession[];
@@ -103,7 +104,7 @@ export function SessionsView({
       </div>
 
       <div className="scroll-list" style={{ padding: 16, maxWidth: 820, width: '100%', margin: '0 auto' }}>
-        <p style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginBottom: 16, lineHeight: 1.5 }}>
+        <p style={{ fontSize: 'calc(12.5px * var(--font-scale, 1))', color: 'var(--text-secondary)', marginBottom: 16, lineHeight: 1.5 }}>
           Each session keeps its own active cast, DMs, group chats, long-term memories, and live
           character moods. Inactive sessions stay completely paused (no Living World or idle
           triggers) until you press <strong>Play</strong>.
@@ -122,12 +123,7 @@ export function SessionsView({
             return (
               <div
                 key={sess.id}
-                className="section-card"
-                style={{
-                  marginBottom: 0,
-                  borderColor: isActive ? 'var(--wechat-green)' : 'var(--border-subtle)',
-                  background: isActive ? 'rgba(7, 193, 96, 0.05)' : 'var(--bg-surface)',
-                }}
+                className={`section-card session-card ${isActive ? 'active' : ''}`}
               >
                 <div
                   style={{
@@ -140,37 +136,13 @@ export function SessionsView({
                 >
                   <div style={{ minWidth: 0, flex: 1 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                      <span style={{ fontSize: 15.5, fontWeight: 600 }}>{sess.name}</span>
+                      <span style={{ fontSize: 'calc(15.5px * var(--font-scale, 1))', fontWeight: 600 }}>{sess.name}</span>
                       {isActive ? (
-                        <span
-                          style={{
-                            fontSize: 11,
-                            fontWeight: 600,
-                            padding: '2px 8px',
-                            borderRadius: 999,
-                            background: 'rgba(7, 193, 96, 0.16)',
-                            color: 'var(--wechat-green)',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: 4,
-                          }}
-                        >
+                        <span className="pill-tag green">
                           <Play size={10} fill="currentColor" /> Active
                         </span>
                       ) : (
-                        <span
-                          style={{
-                            fontSize: 11,
-                            fontWeight: 500,
-                            padding: '2px 8px',
-                            borderRadius: 999,
-                            background: 'var(--bg-input)',
-                            color: 'var(--text-muted)',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: 4,
-                          }}
-                        >
+                        <span className="pill-tag">
                           <Pause size={10} /> Paused
                         </span>
                       )}
@@ -179,7 +151,7 @@ export function SessionsView({
                     {sess.description && (
                       <div
                         style={{
-                          fontSize: 12.5,
+                          fontSize: 'calc(12.5px * var(--font-scale, 1))',
                           color: 'var(--text-secondary)',
                           marginTop: 4,
                         }}
@@ -195,7 +167,7 @@ export function SessionsView({
                         gap: 10,
                         flexWrap: 'wrap',
                         marginTop: 8,
-                        fontSize: 11.5,
+                        fontSize: 'calc(11.5px * var(--font-scale, 1))',
                         color: 'var(--text-muted)',
                       }}
                     >
@@ -233,23 +205,14 @@ export function SessionsView({
                           <div
                             key={ch.id}
                             title={ch.alias || ch.name}
-                            style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: 5,
-                              padding: '2px 8px 2px 3px',
-                              borderRadius: 999,
-                              background: 'var(--bg-input)',
-                              border: '1px solid var(--border-subtle)',
-                              fontSize: 11.5,
-                            }}
+                            className="cast-chip"
                           >
                             <Avatar src={ch.avatar} name={ch.alias || ch.name} size={18} />
                             <span>{ch.alias || ch.name}</span>
                           </div>
                         ))}
                         {cast.length > 8 && (
-                          <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                          <span style={{ fontSize: 'calc(11.5px * var(--font-scale, 1))', color: 'var(--text-muted)' }}>
                             +{cast.length - 8} more
                           </span>
                         )}
@@ -350,13 +313,12 @@ export function SessionsView({
               {personas.length > 1 && (
                 <div className="field">
                   <label>Default Persona for this Session</label>
-                  <select value={personaDraft} onChange={(e) => setPersonaDraft(e.target.value)}>
-                    {personas.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
+                  <Dropdown
+                    value={personaDraft}
+                    options={personas.map((p) => ({ value: p.id, label: p.name }))}
+                    onChange={setPersonaDraft}
+                    ariaLabel="Default persona"
+                  />
                 </div>
               )}
 
@@ -391,7 +353,7 @@ export function SessionsView({
                 </div>
 
                 {allCharacters.length === 0 ? (
-                  <p style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                  <p style={{ fontSize: 'calc(12px * var(--font-scale, 1))', color: 'var(--text-muted)' }}>
                     No contacts imported yet. You can import cards anytime in Contacts.
                   </p>
                 ) : (
@@ -402,23 +364,12 @@ export function SessionsView({
                         <button
                           key={ch.id}
                           type="button"
+                          className={`member-chip ${on ? 'active' : ''}`}
                           onClick={() => toggleChar(ch.id)}
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: 6,
-                            padding: '5px 10px 5px 6px',
-                            borderRadius: 999,
-                            border: `1px solid ${on ? 'var(--wechat-green)' : 'var(--border-subtle)'}`,
-                            background: on ? 'rgba(7, 193, 96, 0.14)' : 'var(--bg-input)',
-                            color: 'var(--text-primary)',
-                            fontSize: 12.5,
-                            cursor: 'pointer',
-                          }}
                         >
                           <Avatar src={ch.avatar} name={ch.alias || ch.name} size={22} />
                           <span>{ch.alias || ch.name}</span>
-                          {on && <Check size={13} color="var(--wechat-green)" />}
+                          {on && <Check size={13} />}
                         </button>
                       );
                     })}
