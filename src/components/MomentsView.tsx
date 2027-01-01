@@ -4,17 +4,18 @@ import {
   Camera,
   Compass,
   Heart,
-  Image as ImageIcon,
+  ImageIcon,
   MessageSquare,
   Send,
   Sparkles,
   Trash2,
   X,
-} from 'lucide-react';
+} from './icons';
 import type { CharacterCard, MomentPost, UserPersona } from '../types';
 import { resizeImageToDataUrl } from '../utils/cardParser';
 import { formatTimeShort, getMoodMeta } from '../utils/id';
 import { Avatar } from './Avatar';
+import { Dropdown } from './Dropdown';
 
 interface MomentsViewProps {
   posts: MomentPost[];
@@ -80,18 +81,23 @@ export function MomentsView({
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
+    <div className="moments-view">
       <div className="panel-header">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div className="moments-title-wrap">
           <Compass size={18} color="var(--wechat-green)" />
           <span className="panel-title">Moments &amp; Diary</span>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+      </div>
+
+      <div className="moments-tabs">
+        <div className="moments-tabs-inner" role="tablist" aria-label="Filter Moments and Diary">
           {(['all', 'moment', 'diary'] as const).map((tab) => (
             <button
               key={tab}
               type="button"
-              className={`btn btn-sm ${filter === tab ? 'btn-primary' : 'btn-secondary'}`}
+              role="tab"
+              aria-selected={filter === tab}
+              className={`moments-tab ${filter === tab ? 'active' : ''}`}
               onClick={() => setFilter(tab)}
             >
               {tab === 'all' ? 'All' : tab === 'moment' ? 'Moments' : 'Diary'}
@@ -100,69 +106,39 @@ export function MomentsView({
         </div>
       </div>
 
-      <div className="scroll-list" style={{ padding: 16 }}>
-        <div style={{ maxWidth: 680, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <div className="scroll-list moments-scroll">
+        <div className="moments-feed">
           {/* COMPOSER & AI GENERATOR CARD */}
-          <div className="section-card" style={{ marginBottom: 0 }}>
-            <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start' }}>
+          <div className="section-card moment-composer-card">
+            <div className="moment-composer-top">
               <Avatar
                 src={activePersona?.avatar}
                 name={activePersona?.name || 'You'}
                 size={38}
               />
-              <div style={{ flex: 1, minWidth: 0 }}>
+              <div className="moment-composer-body">
                 <textarea
                   rows={2}
+                  className="textarea-input moment-composer-input"
                   placeholder="Share a Moment with your contacts..."
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
-                  style={{
-                    width: '100%',
-                    background: 'var(--bg-input)',
-                    border: '1px solid var(--border-subtle)',
-                    borderRadius: 10,
-                    padding: '8px 10px',
-                    fontSize: 13.5,
-                    color: 'var(--text-primary)',
-                    resize: 'vertical',
-                  }}
                 />
                 {photoUrl && (
-                  <div style={{ position: 'relative', display: 'inline-block', marginTop: 8 }}>
-                    <img
-                      src={photoUrl}
-                      alt="Moment preview"
-                      style={{ maxHeight: 140, borderRadius: 8, display: 'block' }}
-                    />
+                  <div className="moment-photo-preview">
+                    <img src={photoUrl} alt="Moment preview" />
                     <button
                       type="button"
-                      className="icon-btn"
+                      className="icon-btn moment-photo-remove"
                       onClick={() => setPhotoUrl(undefined)}
-                      style={{
-                        position: 'absolute',
-                        top: 4,
-                        right: 4,
-                        width: 22,
-                        height: 22,
-                        background: 'rgba(0,0,0,0.65)',
-                        color: '#fff',
-                      }}
+                      aria-label="Remove attached photo"
                     >
                       <X size={12} />
                     </button>
                   </div>
                 )}
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 8,
-                    marginTop: 8,
-                    flexWrap: 'wrap',
-                  }}
-                >
-                  <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                <div className="moment-composer-actions">
+                  <div>
                     <input
                       ref={fileRef}
                       type="file"
@@ -194,63 +170,53 @@ export function MomentsView({
             </div>
 
             {characters.length > 0 && (
-              <div
-                style={{
-                  marginTop: 12,
-                  paddingTop: 10,
-                  borderTop: '1px solid var(--border-subtle)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 8,
-                  flexWrap: 'wrap',
-                }}
-              >
-                <select
+              <div className="moments-ai-panel">
+                <div className="moments-ai-label">Generate a character post</div>
+                <Dropdown
+                  compact
+                  className="moments-char-picker"
                   value={selectedCharId}
-                  onChange={(e) => setSelectedCharId(e.target.value)}
-                  style={{
-                    background: 'var(--bg-input)',
-                    border: '1px solid var(--border-subtle)',
-                    borderRadius: 8,
-                    padding: '5px 8px',
-                    fontSize: 12,
-                    color: 'var(--text-primary)',
-                  }}
-                >
-                  <option value="random">Random Character</option>
-                  {characters.map((ch) => (
-                    <option key={ch.id} value={ch.id}>
-                      {ch.alias || ch.name}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  disabled={isGenerating}
-                  onClick={() => onGenerateCharPost(selectedCharId, 'moment')}
-                >
-                  <Sparkles size={13} color="var(--wechat-green)" />{' '}
-                  {isGenerating ? 'Writing...' : 'New Character Moment'}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  disabled={isGenerating}
-                  onClick={() => onGenerateCharPost(selectedCharId, 'diary')}
-                >
-                  <BookOpen size={13} /> Write Diary Entry
-                </button>
+                  options={[
+                    { value: 'random', label: 'Random Character' },
+                    ...characters.map((ch) => ({
+                      value: ch.id,
+                      label: ch.alias || ch.name,
+                    })),
+                  ]}
+                  onChange={setSelectedCharId}
+                  ariaLabel="Character to generate for"
+                />
+                <div className="moments-ai-actions">
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={isGenerating}
+                    onClick={() => onGenerateCharPost(selectedCharId, 'moment')}
+                  >
+                    <Sparkles size={13} color="var(--wechat-green)" />{' '}
+                    {isGenerating ? 'Writing...' : 'New Character Moment'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={isGenerating}
+                    onClick={() => onGenerateCharPost(selectedCharId, 'diary')}
+                  >
+                    <BookOpen size={13} /> Write Diary Entry
+                  </button>
+                </div>
               </div>
             )}
           </div>
 
           {/* FEED */}
           {visiblePosts.length === 0 ? (
-            <div className="empty-state" style={{ padding: '44px 20px' }}>
+            <div className="empty-state moments-empty">
               <Compass size={42} opacity={0.22} />
-              <p style={{ fontSize: 13.5, marginTop: 8 }}>No Moments or Diary entries yet.</p>
-              <p style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+              <p style={{ fontSize: 'calc(13.5px * var(--font-scale, 1))', marginTop: 8 }}>
+                No {filter === 'diary' ? 'Diary entries' : filter === 'moment' ? 'Moments' : 'Moments or Diary entries'} yet.
+              </p>
+              <p style={{ fontSize: 'calc(12px * var(--font-scale, 1))', color: 'var(--text-muted)' }}>
                 Post something yourself, or let a character write a Moment or 1st-person Diary
                 reflection about your recent chats and Office scenes.
               </p>
@@ -265,27 +231,20 @@ export function MomentsView({
               return (
                 <article
                   key={post.id}
-                  className="section-card"
-                  style={{
-                    marginBottom: 0,
-                    borderLeft: isDiary ? '3px solid var(--info)' : undefined,
-                  }}
+                  className={`section-card moment-card ${isDiary ? 'is-diary' : ''}`}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                  <div className="moment-card-head">
+                    <div className="moment-card-author">
                       <Avatar
                         src={resolveAuthorAvatar(post.authorId)}
                         name={post.authorName}
                         size={40}
                       />
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                          <span style={{ fontWeight: 600, fontSize: 14 }}>{post.authorName}</span>
+                      <div className="moment-author-info">
+                        <div className="moment-author-line">
+                          <span className="moment-author-name">{post.authorName}</span>
                           {isDiary && (
-                            <span
-                              className="pill-tag"
-                              style={{ background: 'rgba(59, 130, 246, 0.14)', color: 'var(--info)' }}
-                            >
+                            <span className="pill-tag info">
                               <BookOpen size={10} /> Personal Diary
                             </span>
                           )}
@@ -295,30 +254,21 @@ export function MomentsView({
                             </span>
                           )}
                         </div>
-                        <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                          {formatTimeShort(post.timestamp)}
-                        </div>
+                        <div className="moment-time">{formatTimeShort(post.timestamp)}</div>
                       </div>
                     </div>
                     <button
                       type="button"
-                      className="icon-btn danger"
+                      className="icon-btn danger moment-delete-btn"
                       title="Delete post"
+                      aria-label="Delete post"
                       onClick={() => onDeletePost(post.id)}
                     >
                       <Trash2 size={14} />
                     </button>
                   </div>
 
-                  <div
-                    style={{
-                      marginTop: 10,
-                      fontSize: 14,
-                      lineHeight: 1.58,
-                      whiteSpace: 'pre-wrap',
-                      fontStyle: isDiary ? 'italic' : 'normal',
-                    }}
-                  >
+                  <div className={`moment-card-content ${isDiary ? 'is-diary' : ''}`}>
                     {post.content}
                   </div>
 
@@ -326,32 +276,13 @@ export function MomentsView({
                     <img
                       src={post.photoDataUrl}
                       alt="Moment attachment"
-                      style={{
-                        marginTop: 10,
-                        maxWidth: '100%',
-                        maxHeight: 320,
-                        borderRadius: 10,
-                        display: 'block',
-                      }}
+                      className="moment-photo"
                     />
                   )}
 
                   {!post.photoDataUrl && post.photoCaption && (
-                    <div
-                      style={{
-                        marginTop: 10,
-                        padding: '10px 12px',
-                        borderRadius: 10,
-                        background: 'var(--bg-input)',
-                        border: '1px solid var(--border-subtle)',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 8,
-                        fontSize: 12.5,
-                        color: 'var(--text-secondary)',
-                      }}
-                    >
-                      <Camera size={15} color="var(--wechat-green)" style={{ flexShrink: 0 }} />
+                    <div className="moment-photo-caption">
+                      <Camera size={15} color="var(--wechat-green)" />
                       <span>{post.photoCaption}</span>
                     </div>
                   )}
@@ -359,18 +290,8 @@ export function MomentsView({
                   {/* ACTIONS ROW */}
                   {!isDiary && (
                     <>
-                      <div
-                        style={{
-                          marginTop: 12,
-                          paddingTop: 8,
-                          borderTop: '1px solid var(--border-subtle)',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          gap: 8,
-                        }}
-                      >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                      <div className="moment-card-actions">
+                        <div className="moment-card-social">
                           <button
                             type="button"
                             className="btn btn-secondary btn-sm"
@@ -383,15 +304,15 @@ export function MomentsView({
                             />{' '}
                             {post.likes.length > 0 ? post.likes.length : 'Like'}
                           </button>
-                          <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                            <MessageSquare size={12} style={{ verticalAlign: '-2px', marginRight: 4 }} />
+                          <span className="moment-comment-count">
+                            <MessageSquare size={12} />
                             {post.comments.length}
                           </span>
                         </div>
                         {characters.length > 0 && (
                           <button
                             type="button"
-                            className="btn btn-secondary btn-sm"
+                            className="btn btn-secondary btn-sm moment-react-btn"
                             disabled={isGenerating}
                             onClick={() => onTriggerCharReactions(post.id)}
                             title="Let characters react and comment on this Moment"
@@ -402,35 +323,26 @@ export function MomentsView({
                       </div>
 
                       {post.likes.length > 0 && (
-                        <div style={{ marginTop: 8, fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                        <div className="moment-likes">
                           ❤️ {post.likes.map(resolveName).join(', ')}
                         </div>
                       )}
 
                       {post.comments.length > 0 && (
-                        <div
-                          style={{
-                            marginTop: 8,
-                            padding: '8px 10px',
-                            borderRadius: 8,
-                            background: 'var(--bg-input)',
-                            display: 'flex',
-                            flexDirection: 'column',
-                            gap: 6,
-                          }}
-                        >
+                        <div className="moment-comments">
                           {post.comments.map((c) => (
-                            <div key={c.id} style={{ fontSize: 12.5, lineHeight: 1.45 }}>
-                              <strong style={{ color: 'var(--wechat-green)' }}>{c.authorName}:</strong>{' '}
+                            <div key={c.id} className="moment-comment">
+                              <strong className="moment-comment-author">{c.authorName}:</strong>{' '}
                               <span>{c.content}</span>
                             </div>
                           ))}
                         </div>
                       )}
 
-                      <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
+                      <div className="moment-comment-form">
                         <input
                           type="text"
+                          className="text-input compact"
                           placeholder="Write a comment..."
                           value={cDraft}
                           onChange={(e) =>
@@ -441,15 +353,6 @@ export function MomentsView({
                               onAddUserComment(post.id, cDraft.trim());
                               setCommentDrafts((prev) => ({ ...prev, [post.id]: '' }));
                             }
-                          }}
-                          style={{
-                            flex: 1,
-                            background: 'var(--bg-input)',
-                            border: '1px solid var(--border-subtle)',
-                            borderRadius: 8,
-                            padding: '6px 10px',
-                            fontSize: 12.5,
-                            color: 'var(--text-primary)',
                           }}
                         />
                         <button

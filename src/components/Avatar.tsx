@@ -17,7 +17,7 @@ export function Avatar({ src, name, size = 42, badge, presence }: AvatarProps) {
         style={{
           width: size,
           height: size,
-          fontSize: Math.max(11, Math.round(size * 0.36)),
+          fontSize: `calc(${Math.max(11, Math.round(size * 0.36))}px * var(--font-scale, 1))`,
           background: src ? 'transparent' : getAvatarColor(name || 'X'),
         }}
       >
@@ -69,7 +69,7 @@ export function GroupAvatar({ members, customAvatar, title, size = 42, badge }: 
             style={{
               gridColumn: '1 / -1',
               background: getAvatarColor(title),
-              fontSize: Math.round(size * 0.35),
+              fontSize: `calc(${Math.round(size * 0.35)}px * var(--font-scale, 1))`,
             }}
           >
             {getInitials(title)}
@@ -86,7 +86,7 @@ export function GroupAvatar({ members, customAvatar, title, size = 42, badge }: 
                 justifyContent: 'center',
                 background: m.avatar ? 'transparent' : getAvatarColor(m.name),
                 color: '#fff',
-                fontSize: cellFont,
+                fontSize: `calc(${cellFont}px * var(--font-scale, 1))`,
                 fontWeight: 600,
               }}
             >

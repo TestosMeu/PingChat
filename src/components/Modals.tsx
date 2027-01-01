@@ -1,10 +1,12 @@
 import { useState } from 'react';
-import { Check, Upload, Volume2, X } from 'lucide-react';
+import { Check, Upload, Volume2, X } from './icons';
 import { DEFAULT_EDGE_VOICE, EDGE_NEURAL_VOICES, playNeuralVoice } from '../services/tts';
 import type { CharacterCard, ChatSession } from '../types';
 import { resizeImageToDataUrl } from '../utils/cardParser';
 import { createId } from '../utils/id';
 import { Avatar, GroupAvatar } from './Avatar';
+import { askConfirm } from './ConfirmDialog';
+import { Dropdown } from './Dropdown';
 
 interface CreateGroupModalProps {
   characters: CharacterCard[];
@@ -63,7 +65,7 @@ export function CreateGroupModal({ characters, onClose, onCreate }: CreateGroupM
           <div className="field">
             <label>Select Members ({selected.length} selected)</label>
             {characters.length === 0 ? (
-              <p style={{ color: 'var(--text-secondary)', fontSize: 13 }}>
+              <p style={{ color: 'var(--text-secondary)', fontSize: 'calc(13px * var(--font-scale, 1))' }}>
                 Import or create some contacts first in the Contacts tab.
               </p>
             ) : (
@@ -74,37 +76,17 @@ export function CreateGroupModal({ characters, onClose, onCreate }: CreateGroupM
                     <button
                       key={c.id}
                       type="button"
+                      className={`picker-row ${isOn ? 'active' : ''}`}
                       onClick={() => toggle(c.id)}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 10,
-                        padding: '8px 10px',
-                        borderRadius: 8,
-                        background: isOn ? 'rgba(7, 193, 96, 0.14)' : 'var(--bg-elevated)',
-                        textAlign: 'left',
-                      }}
                     >
                       <Avatar src={c.avatar} name={c.alias || c.name} size={34} />
                       <div style={{ flex: 1, minWidth: 0 }}>
                         <div style={{ fontWeight: 500 }}>{c.alias || c.name}</div>
                         {c.alias && (
-                          <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{c.name}</div>
+                          <div style={{ fontSize: 'calc(11px * var(--font-scale, 1))', color: 'var(--text-secondary)' }}>{c.name}</div>
                         )}
                       </div>
-                      <div
-                        style={{
-                          width: 20,
-                          height: 20,
-                          borderRadius: 99,
-                          border: `2px solid ${isOn ? 'var(--wechat-green)' : 'var(--border-strong)'}`,
-                          background: isOn ? 'var(--wechat-green)' : 'transparent',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          color: '#fff',
-                        }}
-                      >
+                      <div className="picker-check">
                         {isOn && <Check size={12} />}
                       </div>
                     </button>
@@ -155,7 +137,7 @@ export function ForwardModal({
         </div>
         <div className="modal-body">
           {targets.length === 0 ? (
-            <p style={{ color: 'var(--text-secondary)', fontSize: 13 }}>No other chats available.</p>
+            <p style={{ color: 'var(--text-secondary)', fontSize: 'calc(13px * var(--font-scale, 1))' }}>No other chats available.</p>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               {targets.map((c) => {
@@ -168,18 +150,10 @@ export function ForwardModal({
                   <button
                     key={c.id}
                     type="button"
+                    className="picker-row"
                     onClick={() => {
                       onSelectChat(c.id);
                       onClose();
-                    }}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 10,
-                      padding: '8px 10px',
-                      borderRadius: 8,
-                      background: 'var(--bg-elevated)',
-                      textAlign: 'left',
                     }}
                   >
                     {c.type === 'group' ? (
@@ -383,32 +357,33 @@ export function CharacterEditorModal({
               <label>Affinity ({relationshipScore}/100)</label>
               <input
                 type="range"
+                className="range-slider"
                 min={0}
                 max={100}
                 value={relationshipScore}
                 onChange={(e) => setRelationshipScore(parseInt(e.target.value, 10))}
-                style={{ width: '100%', accentColor: 'var(--wechat-green)' }}
+                style={{ ['--range-pct' as string]: `${relationshipScore}%` }}
               />
             </div>
           </div>
 
           <div className="field">
             <label>Presence Dot</label>
-            <select
+            <Dropdown
               value={presence}
-              onChange={(e) =>
-                setPresence(e.target.value as '' | 'online' | 'busy' | 'away')
-              }
-            >
-              <option value="">Auto (from status/mood)</option>
-              <option value="online">Online (Green)</option>
-              <option value="busy">Busy (Amber)</option>
-              <option value="away">Away / Sleeping (Gray)</option>
-            </select>
+              options={[
+                { value: '', label: 'Auto (from status/mood)' },
+                { value: 'online', label: 'Online (Green)' },
+                { value: 'busy', label: 'Busy (Amber)' },
+                { value: 'away', label: 'Away / Sleeping (Gray)' },
+              ]}
+              onChange={(next) => setPresence(next as '' | 'online' | 'busy' | 'away')}
+              ariaLabel="Presence dot"
+            />
           </div>
 
           <div className="section-card" style={{ padding: '10px 12px', marginBottom: 12 }}>
-            <div className="section-card-title" style={{ marginBottom: 8, fontSize: 13 }}>
+            <div className="section-card-title" style={{ marginBottom: 8, fontSize: 'calc(13px * var(--font-scale, 1))' }}>
               <span>Neural Voice (Edge TTS)</span>
               <button
                 type="button"
@@ -437,18 +412,14 @@ export function CharacterEditorModal({
             </div>
             <div className="field">
               <label>Voice</label>
-              <select
+              <Dropdown
                 value={EDGE_NEURAL_VOICES.some((v) => v.id === voiceName) ? voiceName : ''}
-                onChange={(e) => {
-                  if (e.target.value) setVoiceName(e.target.value);
+                options={EDGE_NEURAL_VOICES.map((v) => ({ value: v.id, label: v.label }))}
+                onChange={(next) => {
+                  if (next) setVoiceName(next);
                 }}
-              >
-                {EDGE_NEURAL_VOICES.map((v) => (
-                  <option key={v.id} value={v.id}>
-                    {v.label}
-                  </option>
-                ))}
-              </select>
+                ariaLabel="Neural voice"
+              />
             </div>
             <div className="grid-2">
               <div className="field" style={{ marginBottom: 0 }}>
@@ -479,7 +450,7 @@ export function CharacterEditorModal({
               </div>
             </div>
             {voiceError && (
-              <div style={{ fontSize: 11.5, color: 'var(--danger)', marginTop: 6 }}>
+              <div style={{ fontSize: 'calc(11.5px * var(--font-scale, 1))', color: 'var(--danger)', marginTop: 6 }}>
                 {voiceError}
               </div>
             )}
@@ -543,10 +514,16 @@ export function CharacterEditorModal({
                 type="button"
                 className="btn btn-danger"
                 onClick={() => {
-                  if (confirm(`Delete contact "${initial.name}"?`)) {
-                    onDelete(initial.id);
-                    onClose();
-                  }
+                  void askConfirm(`Delete contact "${initial.name}"?`, {
+                    title: 'Delete Contact',
+                    confirmLabel: 'Delete Contact',
+                    danger: true,
+                  }).then((ok) => {
+                    if (ok) {
+                      onDelete(initial.id);
+                      onClose();
+                    }
+                  });
                 }}
               >
                 Delete

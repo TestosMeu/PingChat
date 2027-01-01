@@ -15,7 +15,7 @@ import {
   UserMinus,
   UserPlus,
   X,
-} from 'lucide-react';
+} from './icons';
 import type { CharacterCard, ChatMessage, ChatSession, UserPersona } from '../types';
 import { formatTimeShort, getMoodMeta } from '../utils/id';
 import { Avatar } from './Avatar';
@@ -290,11 +290,11 @@ export function WorldView({
 
             {/* PRESENT CHARACTERS STRIP */}
             <div className="scene-present-bar">
-              <span style={{ fontSize: 11.5, color: 'var(--text-muted)', flexShrink: 0 }}>
+              <span style={{ fontSize: 'calc(11.5px * var(--font-scale, 1))', color: 'var(--text-muted)', flexShrink: 0 }}>
                 In room:
               </span>
               {presentChars.length === 0 ? (
-                <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                <span style={{ fontSize: 'calc(12px * var(--font-scale, 1))', color: 'var(--text-muted)' }}>
                   Nobody here yet — click <strong>Present</strong> to call someone in, or invite
                   them over via chat!
                 </span>
@@ -331,7 +331,7 @@ export function WorldView({
                     marginBottom: 8,
                   }}
                 >
-                  <span style={{ fontSize: 12, fontWeight: 600 }}>
+                  <span style={{ fontSize: 'calc(12px * var(--font-scale, 1))', fontWeight: 600 }}>
                     Who is in {activeScene.title}?
                   </span>
                   <button className="icon-btn" style={{ width: 24, height: 24 }} onClick={() => setInviteOpen(false)}>
@@ -339,7 +339,7 @@ export function WorldView({
                   </button>
                 </div>
                 {allCharacters.length === 0 ? (
-                  <p style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                  <p style={{ fontSize: 'calc(12px * var(--font-scale, 1))', color: 'var(--text-muted)' }}>
                     No active characters in this session.
                   </p>
                 ) : (
@@ -350,24 +350,13 @@ export function WorldView({
                         <button
                           key={ch.id}
                           type="button"
+                          className={`member-chip ${isHere ? 'active' : ''}`}
                           onClick={() => onTogglePresent(activeScene.id, ch.id, !isHere)}
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: 6,
-                            padding: '5px 10px 5px 6px',
-                            borderRadius: 999,
-                            border: `1px solid ${isHere ? 'var(--wechat-green)' : 'var(--border-subtle)'}`,
-                            background: isHere ? 'rgba(7, 193, 96, 0.14)' : 'var(--bg-input)',
-                            color: 'var(--text-primary)',
-                            fontSize: 12,
-                            cursor: 'pointer',
-                          }}
                         >
                           <Avatar src={ch.avatar} name={ch.alias || ch.name} size={20} />
                           <span>{ch.alias || ch.name}</span>
                           {isHere ? (
-                            <UserMinus size={12} color="var(--wechat-green)" />
+                            <UserMinus size={12} />
                           ) : (
                             <Plus size={12} />
                           )}
@@ -385,8 +374,8 @@ export function WorldView({
                 {activeScene.messages.length === 0 && !streamingState && !typingCharacter && (
                   <div className="scene-empty-card">
                     <MapPin size={22} color="var(--wechat-green)" />
-                    <div style={{ fontWeight: 600, fontSize: 14.5 }}>{activeScene.title}</div>
-                    <p style={{ fontSize: 12.5, color: 'var(--text-secondary)', margin: 0 }}>
+                    <div style={{ fontWeight: 600, fontSize: 'calc(14.5px * var(--font-scale, 1))' }}>{activeScene.title}</div>
+                    <p style={{ fontSize: 'calc(12.5px * var(--font-scale, 1))', color: 'var(--text-secondary)', margin: 0 }}>
                       {activeScene.chatScenario ||
                         'Face-to-face roleplay space. No texting rules — characters interact with you and each other in person using dialogue and *actions*.'}
                     </p>
@@ -479,18 +468,10 @@ export function WorldView({
                       {editingMsgId === msg.id ? (
                         <div style={{ marginTop: 8 }}>
                           <textarea
+                            className="textarea-input"
                             value={editingMsgText}
                             onChange={(e) => setEditingMsgText(e.target.value)}
-                            style={{
-                              width: '100%',
-                              minHeight: 84,
-                              background: 'var(--bg-input)',
-                              border: '1px solid var(--wechat-green)',
-                              borderRadius: 8,
-                              padding: 8,
-                              fontSize: 13.5,
-                              color: 'var(--text-primary)',
-                            }}
+                            style={{ minHeight: 84 }}
                             autoFocus
                           />
                           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6, marginTop: 6 }}>
@@ -581,13 +562,13 @@ export function WorldView({
                   rows={1}
                   placeholder={
                     presentChars.length > 0
-                      ? `Describe what you say or do in ${activeScene.title}... (use *asterisks* for actions)`
-                      : `Invite someone into ${activeScene.title} or describe the scene...`
+                      ? `Say or do something in ${activeScene.title}...`
+                      : `Describe the scene...`
                   }
                   value={draft}
                   onChange={(e) => {
                     setDraft(e.target.value);
-                    e.target.style.height = '38px';
+                    e.target.style.height = '40px';
                     e.target.style.height = `${Math.min(130, e.target.scrollHeight)}px`;
                   }}
                   onKeyDown={(e) => {

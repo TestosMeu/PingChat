@@ -1,4 +1,7 @@
-export type ThemeMode = 'dark' | 'light';
+export type ThemeMode = 'dark' | 'light' | 'system';
+export type AccentColor = 'emerald' | 'teal' | 'blue' | 'violet' | 'rose' | 'amber';
+export type ChatFontSize = 'compact' | 'comfortable' | 'large';
+export type ApiMode = 'local' | 'api';
 
 export type MainTab = 'chats' | 'world' | 'moments' | 'contacts' | 'sessions' | 'me';
 
@@ -240,16 +243,48 @@ export interface BehaviorSettings {
   defaultGroupMaxTurns: number;
 }
 
+export interface ApiPreset {
+  id: string;
+  name: string;
+  providerId?: string;
+  mode?: ApiMode;
+  koboldUrl: string;
+  apiKey?: string;
+  modelName?: string;
+}
+
 export interface AppSettings {
   theme: ThemeMode;
+  /** Accent color used across buttons, highlights and your own chat bubbles */
+  accentColor?: AccentColor;
+  /** Chat message bubble text size override (ignores global Text Size) */
+  chatFontSize?: ChatFontSize;
+  /** Global UI scale percentage (80-140, default 100) */
+  uiScale?: number;
+  /** Global text scale percentage (80-140, default 100) */
+  textScale?: number;
+  /** Show complete quoted reply text on text messages instead of compact one-line preview */
+  showFullReply?: boolean;
   /** Global default chat wallpaper (CSS background value or data URL) */
   wallpaper?: string;
+  /** Darkening overlay percentage (0-70) applied to uploaded photo wallpapers */
+  wallpaperDim?: number;
+  /** Allow browser / service-worker notifications for background chats */
+  notificationsEnabled?: boolean;
   /** Global Do Not Disturb mode (pauses Living World, background idle & notification chimes) */
   doNotDisturb?: boolean;
   /** Temporary Lively Mode boost: more active group exchanges & faster autonomous chatter */
   livelyMode?: boolean;
   /** Optional local mode toggle (only rendered if a local addon is installed) */
   customModeEnabled?: boolean;
+  /** Local vs hosted API provider group */
+  apiMode?: ApiMode;
+  /** Selected provider preset id */
+  providerId?: string;
+  /** Saved API connection presets */
+  apiPresets?: ApiPreset[];
+  /** Active saved API connection preset id */
+  activeApiPresetId?: string;
   /** Base URL for KoboldCpp or any OpenAI-compatible API (default '/kobold' via Vite proxy) */
   koboldUrl: string;
   /** Optional Bearer API key (leave blank for local KoboldCpp / Ollama / LM Studio) */

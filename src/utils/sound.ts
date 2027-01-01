@@ -89,28 +89,111 @@ export function playNotificationChime(): void {
   });
 }
 
-export function requestBrowserNotificationPermission(): void {
-  if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
-    Notification.requestPermission().catch(() => {});
+export type BrowserNotificationPermission = NotificationPermission | 'unsupported';
+
+export interface BrowserNotificationOptions {
+  chatId?: string;
+  tag?: string;
+  /** Show even while the app is currently visible (used by the Test button). */
+  force?: boolean;
+  onClick?: () => void;
+}
+
+let swRegistrationPromise: Promise<ServiceWorkerRegistration | null> | null = null;
+
+export function getBrowserNotificationPermission(): BrowserNotificationPermission {
+  if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
+  return Notification.permission;
+}
+
+export function registerNotificationServiceWorker(): Promise<ServiceWorkerRegistration | null> {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+    return Promise.resolve(null);
+  }
+  if (!swRegistrationPromise) {
+    swRegistrationPromise = navigator.serviceWorker
+      .register('/sw.js')
+      .then((reg) => reg)
+      .catch(() => null);
+  }
+  return swRegistrationPromise;
+}
+
+export async function requestBrowserNotificationPermission(): Promise<BrowserNotificationPermission> {
+  if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
+  void registerNotificationServiceWorker();
+  if (Notification.permission !== 'default') return Notification.permission;
+  try {
+    const result = await Notification.requestPermission();
+    return result || Notification.permission;
+  } catch {
+    return Notification.permission;
   }
 }
 
-export function sendBrowserNotification(title: string, body: string, onClick?: () => void): void {
+function showDirectNotification(
+  title: string,
+  body: string,
+  options: BrowserNotificationOptions,
+): boolean {
+  if (typeof window === 'undefined' || !('Notification' in window)) return false;
+  try {
+    const notification = new Notification(title, {
+      body,
+      icon: '/icon.svg',
+      badge: '/icon.svg',
+      tag: options.tag,
+    });
+    notification.onclick = () => {
+      window.focus();
+      options.onClick?.();
+      notification.close();
+    };
+    return true;
+  } catch {
+    // Some mobile browsers and WebViews only allow service-worker notifications.
+    return false;
+  }
+}
+
+export function sendBrowserNotification(
+  title: string,
+  body: string,
+  optionsOrOnClick?: BrowserNotificationOptions | (() => void),
+): void {
+  const options: BrowserNotificationOptions =
+    typeof optionsOrOnClick === 'function' ? { onClick: optionsOrOnClick } : optionsOrOnClick || {};
   if (typeof window === 'undefined' || !('Notification' in window)) return;
   if (Notification.permission !== 'granted') return;
-  if (document.visibilityState === 'visible') return;
-  try {
-    const n = new Notification(title, { body, icon: '/icon.svg' });
-    if (onClick) {
-      n.onclick = () => {
-        window.focus();
-        onClick();
-        n.close();
-      };
+  if (!options.force && document.visibilityState === 'visible') return;
+
+  const tag = options.tag || `pingchat-${Date.now()}`;
+  void (async () => {
+    try {
+      const registration = await registerNotificationServiceWorker();
+      if (registration && typeof registration.showNotification === 'function') {
+        await registration.showNotification(title, {
+          body,
+          icon: '/icon.svg',
+          badge: '/icon.svg',
+          tag,
+          data: { chatId: options.chatId || null },
+        });
+        return;
+      }
+    } catch {
+      // Fall through to the direct Notification API.
     }
-  } catch {
-    // Ignore on mobile browsers that restrict direct Notification constructor
-  }
+    showDirectNotification(title, body, { ...options, tag });
+  })();
+}
+
+export function sendTestNotification(): void {
+  sendBrowserNotification(
+    'PingChat notifications are on',
+    'New messages from characters in other chats will show up here.',
+    { tag: 'pingchat-test', force: true, onClick: () => window.focus() },
+  );
 }
 
 export function getAvailableVoices(): SpeechSynthesisVoice[] {

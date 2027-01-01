@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
-import type { Plugin } from 'vite';
+import type { Plugin, ViteDevServer } from 'vite';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
@@ -23,11 +23,11 @@ function getLocalNetworkUrls(port: number): string[] {
   return urls;
 }
 
-function localStateApiPlugin(): Plugin {
-  return {
-    name: 'rp-phone-local-state-api',
-    configureServer(server) {
-      const sseClients = new Set<import('node:http').ServerResponse>();
+function attachLocalApi(
+  middlewares: ViteDevServer['middlewares'],
+  getPort: () => number,
+) {
+  const sseClients = new Set<import('node:http').ServerResponse>();
 
       const broadcastStateUpdate = (updatedAt: number, clientId: string) => {
         const msg = `data: ${JSON.stringify({ updatedAt, clientId })}\n\n`;
@@ -40,7 +40,7 @@ function localStateApiPlugin(): Plugin {
         }
       };
 
-      server.middlewares.use('/api/state/version', (req, res, next) => {
+      middlewares.use('/api/state/version', (req, res, next) => {
         if (req.method !== 'GET') {
           next();
           return;
@@ -62,7 +62,7 @@ function localStateApiPlugin(): Plugin {
         res.end(JSON.stringify({ updatedAt }));
       });
 
-      server.middlewares.use('/api/state/events', (req, res, next) => {
+      middlewares.use('/api/state/events', (req, res, next) => {
         if (req.method !== 'GET') {
           next();
           return;
@@ -89,8 +89,8 @@ function localStateApiPlugin(): Plugin {
         });
       });
 
-      server.middlewares.use('/api/network-info', (_req, res) => {
-        const port = server.config.server.port ?? 5175;
+      middlewares.use('/api/network-info', (_req, res) => {
+        const port = getPort();
         res.setHeader('Content-Type', 'application/json');
         res.end(
           JSON.stringify({
@@ -100,7 +100,7 @@ function localStateApiPlugin(): Plugin {
         );
       });
 
-      server.middlewares.use('/api/tts', (req, res, next) => {
+      middlewares.use('/api/tts', (req, res, next) => {
         if (req.method !== 'POST') {
           next();
           return;
@@ -154,7 +154,7 @@ function localStateApiPlugin(): Plugin {
         });
       });
 
-      server.middlewares.use('/api/state', (req, res, next) => {
+      middlewares.use('/api/state', (req, res, next) => {
         if (req.url && req.url !== '/' && req.url !== '') {
           next();
           return;
@@ -249,6 +249,37 @@ function localStateApiPlugin(): Plugin {
 
         next();
       });
+}
+
+const proxyConfig = {
+  '/kobold': {
+    target: 'http://127.0.0.1:5001',
+    changeOrigin: true,
+    rewrite: (p: string) => p.replace(/^\/kobold/, ''),
+  },
+  // NVIDIA NIM (integrate.api.nvidia.com) does not send CORS headers,
+  // so the browser must reach it through this proxy (dev and preview/build).
+  '/api/nvidia': {
+    target: 'https://integrate.api.nvidia.com',
+    changeOrigin: true,
+    rewrite: (p: string) => p.replace(/^\/api\/nvidia/, ''),
+  },
+  // OpenAI also sends no CORS headers.
+  '/api/openai': {
+    target: 'https://api.openai.com',
+    changeOrigin: true,
+    rewrite: (p: string) => p.replace(/^\/api\/openai/, ''),
+  },
+};
+
+function localStateApiPlugin(): Plugin {
+  return {
+    name: 'rp-phone-local-state-api',
+    configureServer(server) {
+      attachLocalApi(server.middlewares, () => server.config.server.port ?? 5175);
+    },
+    configurePreviewServer(server) {
+      attachLocalApi(server.middlewares, () => server.config.preview.port ?? 4173);
     },
   };
 }
@@ -258,12 +289,11 @@ export default defineConfig({
   server: {
     host: true,
     port: 5175,
-    proxy: {
-      '/kobold': {
-        target: 'http://127.0.0.1:5001',
-        changeOrigin: true,
-        rewrite: (p) => p.replace(/^\/kobold/, ''),
-      },
-    },
+    proxy: proxyConfig,
+  },
+  preview: {
+    host: true,
+    port: 4173,
+    proxy: proxyConfig,
   },
 });
